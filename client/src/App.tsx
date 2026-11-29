@@ -394,7 +394,7 @@ export default function App() {
         <div className="topbar-inner">
           <div className="brand">
             <Logo />
-            FlagWatchdog
+            TRIPWIRE
           </div>
 
           <div className="tabs" role="tablist" aria-label="Views" onKeyDown={onTabKey}>
@@ -1008,53 +1008,53 @@ function ReaperView({
 }: ReaperProps) {
   const candidates = audit
     ? Array.from(
-        new Set([
-          ...audit.killed_in_code.map((f) => f.flag),
-          ...audit.orphan_in_flagsmith.map((f) => f.flag),
-          ...audit.active_in_code.map((f) => f.flag),
-        ])
-      )
+      new Set([
+        ...audit.killed_in_code.map((f) => f.flag),
+        ...audit.orphan_in_flagsmith.map((f) => f.flag),
+        ...audit.active_in_code.map((f) => f.flag),
+      ])
+    )
     : ['dynamic_pricing_v2'];
 
   const groups = audit
     ? [
-        {
-          key: 'killed',
-          title: 'Off, still in code',
-          desc: 'Disabled in Flagsmith but the code still checks it. The dead branch can go.',
-          tone: 'bad',
-          items: audit.killed_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
-        },
-        {
-          key: 'orphan',
-          title: 'Unused in code',
-          desc: 'In Flagsmith with no references in the code. Safe to archive.',
-          tone: 'warn',
-          items: audit.orphan_in_flagsmith.map((f) => ({
-            flag: f.flag,
-            refs: [] as string[],
-            note: `Updated ${f.updated}`,
-          })),
-        },
-        {
-          key: 'ghost',
-          title: 'Missing from Flagsmith',
-          desc: 'Referenced in code but not defined in Flagsmith, so it silently uses defaults.',
-          tone: 'bad',
-          items: audit.ghost_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
-        },
-        {
-          key: 'active',
-          title: 'Active',
-          desc: 'Enabled and in use. Nothing to do.',
-          tone: 'ok',
-          items: audit.active_in_code.map((f) => ({
-            flag: f.flag,
-            refs: [] as string[],
-            note: plural(f.refs, 'reference'),
-          })),
-        },
-      ]
+      {
+        key: 'killed',
+        title: 'Off, still in code',
+        desc: 'Disabled in Flagsmith but the code still checks it. The dead branch can go.',
+        tone: 'bad',
+        items: audit.killed_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
+      },
+      {
+        key: 'orphan',
+        title: 'Unused in code',
+        desc: 'In Flagsmith with no references in the code. Safe to archive.',
+        tone: 'warn',
+        items: audit.orphan_in_flagsmith.map((f) => ({
+          flag: f.flag,
+          refs: [] as string[],
+          note: `Updated ${f.updated}`,
+        })),
+      },
+      {
+        key: 'ghost',
+        title: 'Missing from Flagsmith',
+        desc: 'Referenced in code but not defined in Flagsmith, so it silently uses defaults.',
+        tone: 'bad',
+        items: audit.ghost_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
+      },
+      {
+        key: 'active',
+        title: 'Active',
+        desc: 'Enabled and in use. Nothing to do.',
+        tone: 'ok',
+        items: audit.active_in_code.map((f) => ({
+          flag: f.flag,
+          refs: [] as string[],
+          note: plural(f.refs, 'reference'),
+        })),
+      },
+    ]
     : [];
 
   const skillPct = bench
@@ -1206,16 +1206,16 @@ function ReaperView({
           <span className="subtle">
             {audit
               ? [
-                  audit.project,
-                  audit.env,
-                  audit.transport === 'flagsmith-cli'
-                    ? 'via Flagsmith CLI'
-                    : audit.transport === 'flagsmith-api'
-                      ? 'via Flagsmith API'
-                      : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
+                audit.project,
+                audit.env,
+                audit.transport === 'flagsmith-cli'
+                  ? 'via Flagsmith CLI'
+                  : audit.transport === 'flagsmith-api'
+                    ? 'via Flagsmith API'
+                    : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
               : ''}
           </span>
         </div>
@@ -1266,11 +1266,10 @@ function ReaperView({
             <details className="raw" style={{ marginTop: 0 }}>
               <summary>Script output</summary>
               <pre>
-                {`$ node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact\n${JSON.stringify(audit)}${
-                  bench?.rawOutput
+                {`$ node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact\n${JSON.stringify(audit)}${bench?.rawOutput
                     ? `\n\n$ node skills/flagsmith-reaper/scripts/benchmark-tokens.mjs\n${bench.rawOutput}`
                     : ''
-                }`}
+                  }`}
               </pre>
             </details>
           </div>

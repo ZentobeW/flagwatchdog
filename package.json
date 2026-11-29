@@ -2,7 +2,7 @@
   "name": "flagwatchdog",
   "version": "1.0.0",
   "private": true,
-  "description": "FlagWatchdog — Autonomous Release Safety & Rollback Guardrail Agent powered by Flagsmith + Gemini",
+  "description": "TRIPWIRE — Autonomous Release Safety & Zero-Debt Flag Lifecycle for Flagsmith (Gemini + MCP + CLI)",
   "scripts": {
     "install:all": "npm install --prefix server && npm install --prefix client",
     "dev:server": "npm run dev --prefix server",

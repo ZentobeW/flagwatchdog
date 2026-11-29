@@ -3,5 +3,7 @@ dist/
 .env
 .env.local
 .watchdog-incidents.json
+.agents/
+skills-lock.json
 *.log
 .DS_Store

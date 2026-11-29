@@ -1,4 +1,4 @@
-# FlagWatchdog + FlagReaper — Unified Release Safety & Zero-Debt Flag Lifecycle
+# TRIPWIRE — Release Safety & Zero-Debt Flag Lifecycle for Flagsmith
 
 Built for **Toggle Wars: The Flagsmith Experimentation Hackathon** covering **Track 02 (AI Agents and Feature Flags)** and **Track 04 (Flagsmith Agent Skills)**.
 
@@ -13,7 +13,7 @@ Feature flags let teams ship fast, but create two painful operational risks:
 
 ## The Unified Architecture
 
-### 1. Track 02 — *FlagWatchdog* (Autonomous Release Guardrail Agent)
+### 1. Track 02 — *TRIPWIRE Guard* (Autonomous Release Guardrail Agent)
 * **Real Flagsmith SDK Evaluation:** Every `POST /api/checkout` request evaluates live flags (`dynamic_pricing_v2`, `ai_fraud_check`, `express_checkout`) via `flagsmith-nodejs`.
 * **Real Per-Flag Error Correlation:** Live telemetry computes the actual HTTP 500 error-rate delta between requests with each flag `ON` vs `OFF`.
 * **Gemini + Official Flagsmith MCP (`https://mcp.flagsmith.com`):** When 500s breach 35%, the Gemini agent (`@google/genai` Interactions API) calls live **Flagsmith MCP** tools (`list_project_features`, `get_feature_health_events`, 54 tools discovered) plus **Flagsmith v2 Feature Version History**.
