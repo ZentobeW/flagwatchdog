@@ -9,6 +9,8 @@
     "dev:client": "npm run dev --prefix client",
     "dev": "npx concurrently -n API,UI -c cyan,yellow \"npm run dev:server\" \"npm run dev:client\"",
     "build": "npm run build --prefix server && npm run build --prefix client",
+    "postinstall": "npm install --prefix server && npm install --prefix client",
+    "start": "node server/dist/index.js",
     "test": "npm run build --prefix server && node --test tests/*.test.mjs"
   },
   "devDependencies": {

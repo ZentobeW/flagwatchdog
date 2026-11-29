@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -298,6 +299,15 @@ app.post('/api/traffic/burst', async (_req, res) => {
   checkAutoTrigger();
   res.json({ ok: true, count: 6 });
 });
+
+// Serve built React client in production (single-service deploy for Railway/Render)
+const CLIENT_DIST = path.join(REPO_ROOT, 'client/dist');
+if (fs.existsSync(CLIENT_DIST)) {
+  app.use(express.static(CLIENT_DIST));
+  app.get(/^\/(?!api\/).*/, (_req, res) => {
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+}
 
 app.listen(config.port, () => {
   const status = getIntegrationStatus();

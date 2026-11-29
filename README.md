@@ -1,5 +1,7 @@
 # TRIPWIRE — Release Safety & Zero-Debt Flag Lifecycle for Flagsmith
 
+**Live Demo:** https://flag-hackathon-production.up.railway.app
+
 Built for **Toggle Wars: The Flagsmith Experimentation Hackathon** covering **Track 02 (AI Agents and Feature Flags)** and **Track 04 (Flagsmith Agent Skills)**.
 
 ---
