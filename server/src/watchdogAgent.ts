@@ -1,6 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import { config } from './config.js';
-import { getRecentAuditLogs, listFlagStates, setFlagEnabled } from './flagsmith.js';
+import {
+  getAdminContextInfo,
+  getRecentAuditLogs,
+  listFlagStates,
+  setFlagEnabled,
+} from './flagsmith.js';
+import { callFlagsmithMcpTool, getMcpStatus } from './flagsmithMcp.js';
 import { getEventsSince, getTelemetrySummary, notifyStateChange } from './telemetry.js';
 
 export type IncidentStatus =
@@ -186,22 +192,57 @@ async function runTool(
 
   if (name === 'get_flagsmith_states') {
     const flags = await listFlagStates();
+    const ctx = await getAdminContextInfo();
+    let mcpUsed = false;
+
+    if (ctx && getMcpStatus().connected) {
+      const mcpRes = await callFlagsmithMcpTool('list_project_features', {
+        project_id: ctx.projectId,
+        environment: ctx.environmentId,
+      });
+      if (mcpRes.ok) {
+        mcpUsed = true;
+      }
+    }
+
     pushStep(incident, {
       kind: 'tool_result',
-      title: 'Flagsmith states fetched',
+      title: mcpUsed
+        ? 'Flagsmith MCP -> list_project_features'
+        : 'Flagsmith states fetched (REST)',
       detail: flags.map((f) => `${f.name}=${f.enabled ? 'ON' : 'OFF'}`).join(', '),
     });
-    return JSON.stringify(flags);
+    return JSON.stringify({
+      transport: mcpUsed ? 'flagsmith-mcp (https://mcp.flagsmith.com)' : 'flagsmith-rest',
+      flags,
+    });
   }
 
   if (name === 'get_flagsmith_audit_logs') {
     const logs = await getRecentAuditLogs(8);
+    const ctx = await getAdminContextInfo();
+    let healthSummary: string | undefined;
+
+    if (ctx && getMcpStatus().connected) {
+      const mcpHealth = await callFlagsmithMcpTool('get_feature_health_events', {
+        project_id: ctx.projectId,
+      });
+      if (mcpHealth.ok && mcpHealth.text) {
+        healthSummary = mcpHealth.text.slice(0, 300);
+        pushStep(incident, {
+          kind: 'tool_result',
+          title: 'Flagsmith MCP -> get_feature_health_events',
+          detail: healthSummary || 'Queried Flagsmith Feature Health events via MCP.',
+        });
+      }
+    }
+
     pushStep(incident, {
       kind: 'tool_result',
-      title: 'Flagsmith audit logs fetched',
+      title: 'Flagsmith v2 version history fetched',
       detail: logs[0] ? `Latest: "${logs[0].log}" by ${logs[0].author}` : 'No recent audit logs.',
     });
-    return JSON.stringify(logs);
+    return JSON.stringify({ auditLogs: logs, mcpHealthEvents: healthSummary });
   }
 
   if (name === 'propose_flag_rollback') {

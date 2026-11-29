@@ -1,17 +1,35 @@
-# FlagWatchdog — Autonomous Release Safety & Rollback Guardrail Agent
+# FlagWatchdog + FlagReaper — Unified Release Safety & Zero-Debt Flag Lifecycle
 
-Built for **Toggle Wars: The Flagsmith Experimentation Hackathon (Track 02 — AI Agents and Feature Flags)**.
+Built for **Toggle Wars: The Flagsmith Experimentation Hackathon** covering **Track 02 (AI Agents and Feature Flags)** and **Track 04 (Flagsmith Agent Skills)**.
+
+---
 
 ## The Problem
-Feature flags let teams ship fast, but when a bad flag rollout triggers a production error spike, engineers waste critical minutes hunting through logs and dashboards to figure out *which* flag broke the app. At the same time, giving an AI agent unchecked permission to mutate production flags is dangerous.
+Feature flags let teams ship fast, but create two painful operational risks:
+1. **Production Outages (Track 02):** When a newly toggled flag spikes HTTP 500s, engineers waste critical minutes hunting through logs and dashboards—yet giving an AI agent unchecked write access to production flags is unsafe.
+2. **Permanent Flag Debt (Track 04):** After a flag is rolled back or retired, dead code branches and orphan flags linger forever, and naive coding agents burn thousands of context tokens dumping raw Flagsmith JSON.
 
-## The Solution
-**FlagWatchdog** pairs a real Flagsmith-gated Checkout service with a **Gemini 4 Hydrogen** incident-response agent kept on a strict **Human-in-the-Loop approval leash**:
+---
 
-1. **Real Flagsmith SDK Evaluation:** Every `POST /api/checkout` request evaluates live flags (`dynamic_pricing_v2`, `ai_fraud_check`, `express_checkout`) via `flagsmith-nodejs`.
-2. **Real Per-Flag Error Correlation:** Live telemetry computes the actual HTTP 500 error-rate delta between requests with each flag `ON` vs `OFF`.
-3. **Autonomous Gemini Investigation:** When the 500 rate breaches 35%, the Gemini agent (`@google/genai` Interactions API) calls structured tools to inspect telemetry, current Flagsmith states, and Flagsmith Audit Logs.
-4. **Human-in-the-Loop Rollback Gate:** The agent cannot silently mutate production. It stages a surgical rollback (`AWAITING_APPROVAL`) with confidence score and evidence. One click from the operator executes the real Flagsmith Admin API `PATCH` and brings error rates back to 0%.
+## The Unified Architecture
+
+### 1. Track 02 — *FlagWatchdog* (Autonomous Release Guardrail Agent)
+* **Real Flagsmith SDK Evaluation:** Every `POST /api/checkout` request evaluates live flags (`dynamic_pricing_v2`, `ai_fraud_check`, `express_checkout`) via `flagsmith-nodejs`.
+* **Real Per-Flag Error Correlation:** Live telemetry computes the actual HTTP 500 error-rate delta between requests with each flag `ON` vs `OFF`.
+* **Gemini + Official Flagsmith MCP (`https://mcp.flagsmith.com`):** When 500s breach 35%, the Gemini agent (`@google/genai` Interactions API) calls live **Flagsmith MCP** tools (`list_project_features`, `get_feature_health_events`, 54 tools discovered) plus **Flagsmith v2 Feature Version History**.
+* **Human-in-the-Loop Rollback Gate + Auto-Verification:** The agent stages a surgical rollback (`AWAITING_APPROVAL`) instead of mutating production blindly. One click executes the live Flagsmith v2 version publish, automatically verifies the next 10 requests (`VERIFYING` → `VERIFIED_HEALTHY`), estimates protected orders/revenue, and exports a **1-Click Markdown Post-Mortem**.
+
+### 2. Track 04 — *FlagReaper* (`skills/flagsmith-reaper/SKILL.md`)
+A spec-compliant, token-efficient Agent Skill that finishes the lifecycle once a flag is rolled back or retired:
+* **4-Way Codebase + Flagsmith Audit** (`skills/flagsmith-reaper/scripts/audit-flags.mjs`): Detects `KILLED_IN_CODE`, `ORPHAN_IN_FLAGSMITH`, `GHOST_IN_CODE`, and `ACTIVE_IN_CODE` flags with exact `file:line` references.
+* **Measured 92% Token Reduction** (`skills/flagsmith-reaper/scripts/benchmark-tokens.mjs`):
+  | Approach | Output Size | Est. Tokens | Reduction |
+  | :--- | ---: | ---: | ---: |
+  | Naive raw Flagsmith JSON dump | 6,738 chars | ~1,685 tokens | — |
+  | **FlagReaper compact audit** | **537 chars** | **~135 tokens** | **92% fewer tokens** |
+* **Hard Production Safety Gate** (`skills/flagsmith-reaper/scripts/archive-flag.mjs`): Defaults to `--dry-run`, blocks archiving any flag still referenced in code, and requires `--apply --confirm-merged-pr <ref>` after human confirmation.
+
+---
 
 ## Quick Start
 
@@ -27,20 +45,28 @@ Copy `.env.example` to `.env` and add your keys:
 cp .env.example .env
 ```
 * `FLAGSMITH_ENVIRONMENT_KEY` — Server-side SDK key from Flagsmith (*Settings → Keys*).
-* `FLAGSMITH_ORGANISATION_API_KEY` — Organisation API key (*Organisation Settings → API Keys*) for Audit Logs & approved rollbacks.
-* `GEMINI_API_KEY` — API key from Google AI Studio.
+* `FLAGSMITH_ORGANISATION_API_KEY` — Organisation API key (*Organisation Settings → API Keys*) for Flagsmith MCP (`https://mcp.flagsmith.com`), v2 Version History, and approved rollbacks.
+* `GEMINI_API_KEY` — Google AI Studio API key.
+* `GEMINI_MODEL` — e.g. `gemini-3.5-flash-lite` or `gemini-4-hydrogen`.
 
-*(Works out-of-the-box in clearly badged Local Sandbox / Heuristic mode even before keys are added, and switches automatically to LIVE Flagsmith + Gemini 4 Hydrogen once `.env` is configured.)*
-
-### 3. Run the full stack
+### 3. Run Track 02 (*FlagWatchdog* Console)
 ```bash
 npm run dev
 ```
 * Guardrail Console UI: `http://localhost:5173`
 * Express API & Checkout Service: `http://localhost:4000`
 
-## Demo Flow (90 Seconds)
-1. Click **Start Checkout Traffic** — watch healthy 200 OK traffic flow at 0% error rate.
-2. Enable **`dynamic_pricing_v2`** (either in the console or directly in the Flagsmith dashboard) — real HTTP 500s spike immediately.
-3. Watch **FlagWatchdog** auto-trigger, call its telemetry + Flagsmith tools, correlate the `+85%` error delta, and pause at **Human Approval Required**.
-4. Click **Approve Surgical Rollback** — Flagsmith disables `dynamic_pricing_v2`, the Audit Log records the rollback, and error rates drop straight back to `0%`.
+### 4. Run Track 04 (*FlagReaper* Skill Scripts)
+```bash
+# Compact LLM-ready audit (92% fewer tokens)
+node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact
+
+# Reproduce the live token-efficiency benchmark
+node skills/flagsmith-reaper/scripts/benchmark-tokens.mjs
+
+# Verify the production safety gate (blocks archiving a flag still in code)
+node skills/flagsmith-reaper/scripts/archive-flag.mjs --flag dynamic_pricing_v2
+```
+
+## License
+MIT — see [LICENSE](./LICENSE).

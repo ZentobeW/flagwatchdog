@@ -3,6 +3,7 @@ import express from 'express';
 import { executeCheckout } from './checkoutApp.js';
 import { config, getIntegrationStatus } from './config.js';
 import { getRecentAuditLogs, listFlagStates, setFlagEnabled } from './flagsmith.js';
+import { getMcpStatus, initFlagsmithMcp } from './flagsmithMcp.js';
 import {
   clearTelemetry,
   getEventsSince,
@@ -32,6 +33,7 @@ async function buildSnapshot() {
   const [flags, auditLogs] = await Promise.all([listFlagStates(), getRecentAuditLogs(10)]);
   return {
     integration: getIntegrationStatus(),
+    mcp: getMcpStatus(),
     trafficRunning: Boolean(trafficInterval),
     autoWatchdogEnabled,
     telemetry: getTelemetrySummary(60),
@@ -61,7 +63,7 @@ function checkAutoTrigger() {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, integration: getIntegrationStatus() });
+  res.json({ ok: true, integration: getIntegrationStatus(), mcp: getMcpStatus() });
 });
 
 app.get('/api/state', async (_req, res) => {
@@ -197,4 +199,5 @@ app.listen(config.port, () => {
   console.log(
     `  Gemini Agent:    ${status.geminiLive ? `LIVE (${status.geminiModel})` : 'HEURISTIC FALLBACK (set GEMINI_API_KEY)'}\n`
   );
+  void initFlagsmithMcp().then(() => notifyStateChange());
 });

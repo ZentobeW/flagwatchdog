@@ -193,9 +193,17 @@ export default function App() {
             <span className="dot" />
             Flagsmith SDK: {integration.flagsmithSdkLive ? 'LIVE' : 'SANDBOX'}
           </span>
-          <span className={`pill ${integration.flagsmithAdminLive ? 'live' : 'sandbox'}`}>
+          <span
+            className={`pill ${snapshot.mcp?.connected ? 'live' : 'sandbox'}`}
+            title={
+              snapshot.mcp?.connected
+                ? `Connected to ${snapshot.mcp.endpoint} (${snapshot.mcp.serverName} v${snapshot.mcp.serverVersion})`
+                : snapshot.mcp?.lastError || 'Connecting to Flagsmith MCP...'
+            }
+          >
             <span className="dot" />
-            Flagsmith Admin: {integration.flagsmithAdminLive ? 'LIVE' : 'SANDBOX'}
+            Flagsmith MCP:{' '}
+            {snapshot.mcp?.connected ? `LIVE (${snapshot.mcp.toolCount} tools)` : 'OFFLINE'}
           </span>
           <span className={`pill ${integration.geminiLive ? 'live' : 'sandbox'}`}>
             <span className="dot" />

@@ -111,8 +111,19 @@ export interface IncidentRecord {
   timeline: AgentTimelineStep[];
 }
 
+export interface McpStatus {
+  connected: boolean;
+  endpoint: string;
+  serverName?: string;
+  serverVersion?: string;
+  toolCount: number;
+  sampleTools: string[];
+  lastError?: string;
+}
+
 export interface AppSnapshot {
   integration: IntegrationStatus;
+  mcp?: McpStatus;
   trafficRunning: boolean;
   autoWatchdogEnabled: boolean;
   telemetry: TelemetrySummary;

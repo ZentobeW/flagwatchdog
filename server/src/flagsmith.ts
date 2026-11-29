@@ -125,6 +125,10 @@ function getSdkClient(): Flagsmith | null {
  * environment API key, and v2 feature-versioning flag using the Organisation API Key.
  * Works whether FLAGSMITH_ENVIRONMENT_KEY is a server-side (`ser.`) or client-side key.
  */
+export async function getAdminContextInfo(): Promise<AdminContext | null> {
+  return resolveAdminContext();
+}
+
 async function resolveAdminContext(): Promise<AdminContext | null> {
   if (!config.flagsmithOrgApiKey) return null;
   if (cachedAdminCtx) return cachedAdminCtx;
