@@ -108,37 +108,82 @@ export function scanCodebaseForFlags(rootDir, knownFlagNames) {
   return { refsByFlag, detectedGhostCandidates };
 }
 
+function runFlagsmithCli(cliArgs, env) {
+  const cliEnv = {
+    ...process.env,
+    ...env,
+    FLAGSMITH_API_KEY: env.FLAGSMITH_API_KEY || env.FLAGSMITH_ORGANISATION_API_KEY || '',
+    FLAGSMITH_API_URL: 'https://api.flagsmith.com',
+    FLAGSMITH_NO_INPUT: '1',
+  };
+  const isWin = process.platform === 'win32';
+  const cmd = isWin ? 'cmd.exe' : 'flagsmith';
+  const args = isWin ? ['/c', 'flagsmith.cmd', ...cliArgs] : cliArgs;
+  return execFileSync(cmd, args, {
+    encoding: 'utf8',
+    timeout: 12000,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: cliEnv,
+  }).trim();
+}
+
 function tryFetchViaFlagsmithCli(env) {
   try {
-    const cliArgs = ['feature', 'list', '--json'];
-    if (env.FLAGSMITH_PROJECT_ID) cliArgs.push('--project', env.FLAGSMITH_PROJECT_ID);
-    const out = execFileSync('flagsmith', cliArgs, {
-      encoding: 'utf8',
-      timeout: 8000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, ...env },
-    }).trim();
-    const parsed = JSON.parse(out);
-    const list = Array.isArray(parsed) ? parsed : parsed.results || [];
+    const projects = JSON.parse(runFlagsmithCli(['project', 'list', '--json'], env));
+    const projList = Array.isArray(projects) ? projects : projects.results || [];
+    const project = env.FLAGSMITH_PROJECT_ID
+      ? projList.find((p) => String(p.id) === env.FLAGSMITH_PROJECT_ID) || projList[0]
+      : projList[0];
+    if (!project) return null;
+
+    const envsRaw = JSON.parse(
+      runFlagsmithCli(['environment', 'list', '--project', String(project.id), '--json'], env)
+    );
+    const envs = Array.isArray(envsRaw) ? envsRaw : envsRaw.results || [];
+    const targetEnv =
+      envs.find((e) => e.api_key === env.FLAGSMITH_ENVIRONMENT_KEY) ||
+      envs.find((e) => /dev/i.test(e.name)) ||
+      envs[0];
+    if (!targetEnv) return null;
+
+    const flagsRaw = JSON.parse(
+      runFlagsmithCli(
+        [
+          'flag',
+          'list',
+          '--project',
+          String(project.id),
+          '--environment',
+          targetEnv.api_key,
+          '--json',
+        ],
+        env
+      )
+    );
+    const list = Array.isArray(flagsRaw) ? flagsRaw : flagsRaw.results || [];
     if (list.length > 0) {
       return {
         transport: 'flagsmith-cli',
-        project: env.FLAGSMITH_PROJECT_ID || 'default',
-        environment: 'cli-active',
+        project: project.name,
+        environment: targetEnv.name,
         flags: list
           .filter((f) => !f.is_archived)
           .map((f) => ({
-            id: f.id,
-            name: f.name,
-            enabled: Boolean(f.default_enabled ?? f.enabled),
-            updated: (f.created_date || '').slice(0, 10),
-          })),
+        id: f.feature_id ?? f.id ?? null,
+        name:
+          (typeof f.feature === 'string' ? f.feature : f.feature?.name) ??
+          f.feature_name ??
+          f.name,
+        enabled: Boolean(f.enabled),
+        updated: (f.updated_at || f.created_date || f.lifecycle_stage || 'live').slice(0, 10),
+      }))
+          .filter((f) => Boolean(f.name)),
       };
-    }
-  } catch {
-    // Flagsmith CLI not installed or not authenticated; fall back to Admin API
   }
-  return null;
+  } catch {
+  // Flagsmith CLI not installed or not authenticated; fall back to Admin API
+}
+return null;
 }
 
 async function fetchLiveFlags(env) {

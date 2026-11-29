@@ -88,13 +88,21 @@ if (fs.existsSync(envPath)) {
 
 // 1. Prefer official Flagsmith CLI (`flagsmith feature update <name> --archive`)
 try {
-  const cliArgs = ['feature', 'update', flagName, '--archive'];
+  const cliEnv = {
+    ...process.env,
+    ...env,
+    FLAGSMITH_API_KEY: env.FLAGSMITH_API_KEY || env.FLAGSMITH_ORGANISATION_API_KEY || '',
+    FLAGSMITH_API_URL: 'https://api.flagsmith.com',
+    FLAGSMITH_NO_INPUT: '1',
+  };
+  const cliArgs = ['feature', 'update', flagName, '--archive', '--yes'];
   if (env.FLAGSMITH_PROJECT_ID) cliArgs.push('--project', env.FLAGSMITH_PROJECT_ID);
-  execFileSync('flagsmith', cliArgs, {
+    const isWin = process.platform === 'win32';
+    execFileSync(isWin? 'cmd.exe' : 'flagsmith', isWin? ['/c', 'flagsmith.cmd', ...cliArgs] : cliArgs, {
     encoding: 'utf8',
-    timeout: 10000,
+    timeout: 12000,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...env },
+    env: cliEnv,
   });
   console.log(
     JSON.stringify({
