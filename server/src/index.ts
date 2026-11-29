@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import cors from 'cors';
 import express from 'express';
 import { executeCheckout } from './checkoutApp.js';
@@ -20,6 +24,9 @@ import {
   rejectIncidentRollback,
   runWatchdogInvestigation,
 } from './watchdogAgent.js';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const app = express();
 app.use(cors());
@@ -185,6 +192,89 @@ app.post('/api/incidents/:id/reject', (req, res) => {
     return;
   }
   res.json(result);
+});
+
+// Track 04 — Live FlagReaper Agent Skill endpoints (runs bundled deterministic scripts)
+app.get('/api/reaper/audit', async (_req, res) => {
+  try {
+    const scriptPath = path.join(REPO_ROOT, 'skills/flagsmith-reaper/scripts/audit-flags.mjs');
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--compact'], {
+      cwd: REPO_ROOT,
+      timeout: 15000,
+    });
+    const report = JSON.parse(stdout.trim());
+    res.json({ ok: true, report, outputChars: stdout.trim().length });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to run FlagReaper audit script',
+    });
+  }
+});
+
+app.get('/api/reaper/benchmark', async (_req, res) => {
+  try {
+    const scriptPath = path.join(REPO_ROOT, 'skills/flagsmith-reaper/scripts/benchmark-tokens.mjs');
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath], {
+      cwd: REPO_ROOT,
+      timeout: 15000,
+    });
+    const naiveMatch = stdout.match(/Naive raw Flagsmith JSON:\s+(\d+)\s+chars\s+\(~(\d+)\s+tokens\)/);
+    const skillMatch = stdout.match(/FlagReaper compact audit:\s+(\d+)\s+chars\s+\(~(\d+)\s+tokens\)/);
+    const pctMatch = stdout.match(/Token reduction:\s+([\d.]+)%/);
+    res.json({
+      ok: true,
+      rawOutput: stdout.trim(),
+      naiveChars: naiveMatch ? Number(naiveMatch[1]) : 0,
+      naiveTokens: naiveMatch ? Number(naiveMatch[2]) : 0,
+      skillChars: skillMatch ? Number(skillMatch[1]) : 0,
+      skillTokens: skillMatch ? Number(skillMatch[2]) : 0,
+      reductionPct: pctMatch ? Number(pctMatch[1]) : 0,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to run token benchmark',
+    });
+  }
+});
+
+app.post('/api/reaper/check-gate', async (req, res) => {
+  const flag = String(req.body?.flag || '').trim();
+  if (!flag || !/^[a-zA-Z0-9_-]+$/.test(flag)) {
+    res.status(400).json({ ok: false, error: 'Invalid flag name' });
+    return;
+  }
+  const scriptPath = path.join(REPO_ROOT, 'skills/flagsmith-reaper/scripts/archive-flag.mjs');
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--flag', flag], {
+      cwd: REPO_ROOT,
+      timeout: 15000,
+    });
+    res.json(JSON.parse(stdout.trim()));
+  } catch (err: unknown) {
+    const stdout = (err as { stdout?: string })?.stdout?.trim();
+    if (stdout && stdout.startsWith('{')) {
+      res.json(JSON.parse(stdout));
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Safety gate check failed',
+    });
+  }
+});
+
+app.post('/api/traffic/burst', async (_req, res) => {
+  for (let i = 0; i < 6; i++) {
+    await executeCheckout({
+      userId: `burst_${Math.floor(Math.random() * 9000 + 1000)}`,
+      cartTotal: Number((Math.random() * 180 + 25).toFixed(2)),
+      promoCode: Math.random() < 0.1 ? 'SAVE10' : undefined,
+    });
+  }
+  checkAutoTrigger();
+  res.json({ ok: true, count: 6 });
 });
 
 app.listen(config.port, () => {

@@ -131,3 +131,32 @@ export interface AppSnapshot {
   auditLogs: AuditLogEntry[];
   incidents: IncidentRecord[];
 }
+
+export interface ReaperAuditReport {
+  project: string;
+  env: string;
+  killed_in_code: Array<{ flag: string; refs: string[] }>;
+  orphan_in_flagsmith: Array<{ flag: string; enabled: boolean; updated: string }>;
+  ghost_in_code: Array<{ flag: string; refs: string[] }>;
+  active_in_code: Array<{ flag: string; refs: number }>;
+}
+
+export interface ReaperBenchmark {
+  ok: boolean;
+  naiveChars: number;
+  naiveTokens: number;
+  skillChars: number;
+  skillTokens: number;
+  reductionPct: number;
+  rawOutput?: string;
+}
+
+export interface ReaperGateCheck {
+  ok: boolean;
+  blocked?: boolean;
+  mode?: string;
+  flag?: string;
+  reason?: string;
+  refs?: string[];
+  nextStep?: string;
+}
