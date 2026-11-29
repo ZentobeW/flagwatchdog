@@ -95,6 +95,7 @@ const sandboxAuditLog: AuditLogEntry[] = [
 
 let sdkClient: Flagsmith | null = null;
 let cachedAdminCtx: AdminContext | null = null;
+let resolvingAdminCtx: Promise<AdminContext | null> | null = null;
 let demoFlagsBootstrapped = false;
 
 function adminHeaders(): Record<string, string> {
@@ -132,79 +133,84 @@ export async function getAdminContextInfo(): Promise<AdminContext | null> {
 async function resolveAdminContext(): Promise<AdminContext | null> {
   if (!config.flagsmithOrgApiKey) return null;
   if (cachedAdminCtx) return cachedAdminCtx;
+  if (resolvingAdminCtx) return resolvingAdminCtx;
 
-  try {
-    const projRes = await fetch(`${adminBase()}/projects/`, { headers: adminHeaders() });
-    if (!projRes.ok) return null;
-    const projRaw = (await projRes.json()) as
-      | Array<{ id: number; name: string }>
-      | { results?: Array<{ id: number; name: string }> };
-    const projects = Array.isArray(projRaw) ? projRaw : projRaw.results || [];
-    if (projects.length === 0) return null;
+  resolvingAdminCtx = (async () => {
+    try {
+      const projRes = await fetch(`${adminBase()}/projects/`, { headers: adminHeaders() });
+      if (!projRes.ok) return null;
+      const projRaw = (await projRes.json()) as
+        | Array<{ id: number; name: string }>
+        | { results?: Array<{ id: number; name: string }> };
+      const projects = Array.isArray(projRaw) ? projRaw : projRaw.results || [];
+      if (projects.length === 0) return null;
 
-    const project = config.flagsmithProjectId
-      ? projects.find((p) => String(p.id) === config.flagsmithProjectId) || projects[0]
-      : projects[0];
+      const project = config.flagsmithProjectId
+        ? projects.find((p) => String(p.id) === config.flagsmithProjectId) || projects[0]
+        : projects[0];
 
-    const envRes = await fetch(`${adminBase()}/environments/?project=${project.id}`, {
-      headers: adminHeaders(),
-    });
-    if (!envRes.ok) return null;
-    const envRaw = (await envRes.json()) as
-      | Array<{ id: number; name: string; api_key: string; use_v2_feature_versioning?: boolean }>
-      | {
-          results?: Array<{
-            id: number;
-            name: string;
-            api_key: string;
-            use_v2_feature_versioning?: boolean;
-          }>;
-        };
-    const envs = Array.isArray(envRaw) ? envRaw : envRaw.results || [];
-    if (envs.length === 0) return null;
+      const envRes = await fetch(`${adminBase()}/environments/?project=${project.id}`, {
+        headers: adminHeaders(),
+      });
+      if (!envRes.ok) return null;
+      const envRaw = (await envRes.json()) as
+        | Array<{ id: number; name: string; api_key: string; use_v2_feature_versioning?: boolean }>
+        | {
+            results?: Array<{
+              id: number;
+              name: string;
+              api_key: string;
+              use_v2_feature_versioning?: boolean;
+            }>;
+          };
+      const envs = Array.isArray(envRaw) ? envRaw : envRaw.results || [];
+      if (envs.length === 0) return null;
 
-    // 1. Direct match if user supplied a client-side environment key
-    let matched = envs.find((e) => e.api_key === config.flagsmithEnvKey);
+      let matched = envs.find((e) => e.api_key === config.flagsmithEnvKey);
 
-    // 2. Match server-side `ser.` key by checking each environment's server-side API keys
-    if (!matched && config.flagsmithEnvKey.startsWith('ser.')) {
-      for (const env of envs) {
-        const keyRes = await fetch(`${adminBase()}/environments/${env.api_key}/api-keys/`, {
-          headers: adminHeaders(),
-        });
-        if (keyRes.ok) {
-          const keys = (await keyRes.json()) as Array<{ key?: string; prefix?: string }>;
-          if (
-            Array.isArray(keys) &&
-            keys.some(
-              (k) =>
-                k.key === config.flagsmithEnvKey ||
-                (k.prefix && config.flagsmithEnvKey.startsWith(k.prefix))
-            )
-          ) {
-            matched = env;
-            break;
+      if (!matched && config.flagsmithEnvKey.startsWith('ser.')) {
+        for (const env of envs) {
+          const keyRes = await fetch(`${adminBase()}/environments/${env.api_key}/api-keys/`, {
+            headers: adminHeaders(),
+          });
+          if (keyRes.ok) {
+            const keys = (await keyRes.json()) as Array<{ key?: string; prefix?: string }>;
+            if (
+              Array.isArray(keys) &&
+              keys.some(
+                (k) =>
+                  k.key === config.flagsmithEnvKey ||
+                  (k.prefix && config.flagsmithEnvKey.startsWith(k.prefix))
+              )
+            ) {
+              matched = env;
+              break;
+            }
           }
         }
       }
-    }
 
-    const chosen = matched || envs.find((e) => /dev/i.test(e.name)) || envs[0];
-    cachedAdminCtx = {
-      projectId: project.id,
-      environmentId: chosen.id,
-      environmentApiKey: chosen.api_key,
-      environmentName: chosen.name,
-      useV2Versioning: Boolean(chosen.use_v2_feature_versioning),
-    };
-    console.log(
-      `[Flagsmith Admin] Resolved project=${project.name} (${project.id}), env=${chosen.name} (${chosen.id}), v2=${cachedAdminCtx.useV2Versioning}`
-    );
-    return cachedAdminCtx;
-  } catch (err) {
-    console.error('[Flagsmith Admin] Failed to resolve admin context:', err);
-    return null;
-  }
+      const chosen = matched || envs.find((e) => /dev/i.test(e.name)) || envs[0];
+      cachedAdminCtx = {
+        projectId: project.id,
+        environmentId: chosen.id,
+        environmentApiKey: chosen.api_key,
+        environmentName: chosen.name,
+        useV2Versioning: Boolean(chosen.use_v2_feature_versioning),
+      };
+      console.log(
+        `[Flagsmith Admin] Resolved project=${project.name} (${project.id}), env=${chosen.name} (${chosen.id}), v2=${cachedAdminCtx.useV2Versioning}`
+      );
+      return cachedAdminCtx;
+    } catch (err) {
+      console.error('[Flagsmith Admin] Failed to resolve admin context:', err);
+      return null;
+    } finally {
+      resolvingAdminCtx = null;
+    }
+  })();
+
+  return resolvingAdminCtx;
 }
 
 async function fetchProjectFeatures(

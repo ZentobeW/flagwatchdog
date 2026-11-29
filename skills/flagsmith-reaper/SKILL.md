@@ -1,65 +1,64 @@
 ---
 name: flagsmith-reaper
-description: Token-efficient Flagsmith flag lifecycle & debt-reaper skill. Audits Flagsmith flags against a codebase (finding killed, orphan, and ghost flags with 85-95% fewer tokens than raw CLI/API dumps), enforces human approval & production safety gates, removes dead flag branches safely, verifies tests/builds, and only archives flags in Flagsmith after code cleanup is merged.
+description: Token-efficient Flagsmith CLI flag lifecycle & debt-reaper skill. Chains `@flagsmith/cli` v2 (`flagsmith feature list --json`, `flagsmith feature update --archive`), `git`, `gh`, and `npm test` to audit killed/orphan/ghost flags with ~90%+ fewer tokens, remove dead branches safely, open a cleanup PR, and archive flags non-destructively only after merge.
 ---
 
-# FlagSmith Reaper — Zero-Debt Flag Lifecycle Skill
+# FlagSmith Reaper — Zero-Debt Flag Lifecycle Skill (Track 04)
 
-Use this skill whenever a user asks to audit feature flags, clean up stale or rolled-back Flagsmith flags, detect orphan/ghost flags, or safely archive flags after an incident rollback (such as a FlagWatchdog rollback).
+Use this skill whenever a user asks to audit Flagsmith flags, clean up rolled-back or stale flags, detect orphan/ghost flags, open a cleanup PR, or safely archive flags after an incident rollback.
 
-## Core Principles
-1. **Token Efficiency First:** Never dump raw Flagsmith CLI/API JSON into the conversation context. Always run the bundled deterministic scripts with `--compact` so only minimal, pre-joined fields enter context.
-2. **Production Safety Gate (Mandatory):** Never modify code or mutate Flagsmith without presenting a concise dry-run plan and receiving explicit human confirmation.
-3. **Never Archive Before Code Cleanup:** Never delete or archive a flag in Flagsmith while live code still references it—always clean code → verify build/tests → merge PR → archive flag.
+## Prerequisites & CLI Integration
+- Official Flagsmith CLI v2: `npm install -g @flagsmith/cli` (`flagsmith feature list --json`, `flagsmith feature update <flag> --archive`).
+- `git` + GitHub CLI (`gh pr create`) for opening cleanup PRs.
+- All bundled scripts automatically use `flagsmith` CLI first and fall back to Flagsmith Admin API if the CLI binary is unavailable.
+
+## Core Rules
+1. **Token Efficiency First:** Never dump raw `flagsmith feature list --json` output directly into LLM context. Always filter via `--jq` or run `audit-flags.mjs --compact` (~90%+ token reduction).
+2. **Human Safety Gate (Mandatory):** Present a compact dry-run plan and wait for explicit human approval before editing files, creating PRs, or archiving flags.
+3. **Non-Destructive Archiving Only After Merge:** Never permanently delete flags and never archive a flag while live application code still references it.
 
 ---
 
 ## 4-Phase Workflow
 
 ### Phase 1 — Token-Efficient Audit (Read-Only)
-Run the bundled audit script (auto-discovers Flagsmith project/environment from `.env` or Flagsmith CLI config and cross-references the repository):
+Run the bundled audit script (prefers `flagsmith feature list --json` and scans application code while ignoring UI labels & filenames):
 
 ```bash
 node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact
 ```
 
-Interpret the 4 categories returned:
-- `KILLED_IN_CODE`: Disabled in Flagsmith but still referenced in code (prime candidate for dead-branch removal, e.g. after an incident rollback).
-- `ORPHAN_IN_FLAGSMITH`: Exists in Flagsmith with zero code references (safe to propose archiving).
-- `GHOST_IN_CODE`: Referenced in code (`flags.<name>` or `isFeatureEnabled('<name>')`) but missing from Flagsmith (bug risk: silently falling back to defaults).
-- `ACTIVE_IN_CODE`: Enabled and actively used in code (leave untouched unless 100% permanent rollout is requested).
+Or directly via `@flagsmith/cli` v2 with `--jq` projection:
+```bash
+flagsmith feature list --json --jq '[.[] | select(.is_archived == false) | {id, name, enabled: .default_enabled}]'
+```
 
-To prove token savings to the user or in CI, run:
+Benchmark exact token savings vs. raw Flagsmith JSON:
 ```bash
 node skills/flagsmith-reaper/scripts/benchmark-tokens.mjs
 ```
 
 ### Phase 2 — Plan & Human Approval Gate (STOP HERE)
-Present a compact table to the user containing:
-- Flag name, category, and exact `file:line` references.
-- Proposed action (`remove dead branch`, `archive orphan flag`, or `create missing flag`).
-- Risk level (`LOW` for dev/orphan, `HIGH` for production code removal).
+Present a concise table of `KILLED_IN_CODE`, `ORPHAN_IN_FLAGSMITH`, and `GHOST_IN_CODE` flags with exact `file:line` locations and risk level. **Stop and ask the human which flag(s) to reap.**
 
-**Hard Stop:** Ask the user to confirm which flag(s) to reap before editing any file or calling Flagsmith write APIs.
-
-### Phase 3 — Clean Code & Verify Build
-For each approved `KILLED_IN_CODE` flag:
-1. Remove only the unreachable branch guarded by the disabled flag, preserving the safe fallback path.
-2. Run the project's build and test suite (`npm run build` / `npm test`).
-3. If build or tests fail, revert the edit immediately and report the failure.
-4. Create a clean git branch (`chore/reap-flag-<name>`) and stage/commit the cleanup diff for PR review.
-
-### Phase 4 — Post-Merge Flagsmith Cleanup (Guarded)
-**Only after** the cleanup commit/PR is merged (or for confirmed `ORPHAN_IN_FLAGSMITH` flags with 0 code refs), run the guarded archive script:
-
+### Phase 3 — Clean Dead Branch, Run Tests & Open Cleanup PR
+1. Remove the unreachable branch for the approved `KILLED_IN_CODE` flag while keeping the safe fallback intact.
+2. Preview the branch/test/PR plan (`--dry-run` default), then execute after confirmation:
 ```bash
-# Always preview first (dry-run is the default)
-node skills/flagsmith-reaper/scripts/archive-flag.mjs --flag <flag_name>
+# Dry-run preview
+node skills/flagsmith-reaper/scripts/reap-and-pr.mjs --flag <flag_name>
 
-# Execute only after explicit user confirmation + merge reference
-node skills/flagsmith-reaper/scripts/archive-flag.mjs --flag <flag_name> --apply --confirm-merged-pr <commit-or-pr-url>
+# Run git branch + npm test + npm run build + gh pr create
+node skills/flagsmith-reaper/scripts/reap-and-pr.mjs --flag <flag_name> --apply
 ```
 
-The script refuses to execute `--apply` if:
-- `--confirm-merged-pr` is missing, OR
-- The flag still has active references in the codebase (unless `--force` is explicitly approved by the human operator).
+### Phase 4 — Post-Merge Non-Destructive Archive (Guarded)
+Only after the cleanup PR is merged (or for confirmed `ORPHAN_IN_FLAGSMITH` flags with 0 code refs), run:
+
+```bash
+# Always preview safety gate first (blocks if any code references remain)
+node skills/flagsmith-reaper/scripts/archive-flag.mjs --flag <flag_name>
+
+# Archives non-destructively via `flagsmith feature update <flag> --archive` (or PATCH is_archived=true)
+node skills/flagsmith-reaper/scripts/archive-flag.mjs --flag <flag_name> --apply --confirm-merged-pr <pr-url-or-sha>
+```

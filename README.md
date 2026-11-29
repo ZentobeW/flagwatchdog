@@ -22,12 +22,12 @@ Feature flags let teams ship fast, but create two painful operational risks:
 ### 2. Track 04 — *FlagReaper* (`skills/flagsmith-reaper/SKILL.md`)
 A spec-compliant, token-efficient Agent Skill that finishes the lifecycle once a flag is rolled back or retired:
 * **4-Way Codebase + Flagsmith Audit** (`skills/flagsmith-reaper/scripts/audit-flags.mjs`): Detects `KILLED_IN_CODE`, `ORPHAN_IN_FLAGSMITH`, `GHOST_IN_CODE`, and `ACTIVE_IN_CODE` flags with exact `file:line` references.
-* **Measured 92% Token Reduction** (`skills/flagsmith-reaper/scripts/benchmark-tokens.mjs`):
+* **Measured 91.9% Token Reduction** (`skills/flagsmith-reaper/scripts/benchmark-tokens.mjs`):
   | Approach | Output Size | Est. Tokens | Reduction |
   | :--- | ---: | ---: | ---: |
   | Naive raw Flagsmith JSON dump | 6,738 chars | ~1,685 tokens | — |
-  | **FlagReaper compact audit** | **537 chars** | **~135 tokens** | **92% fewer tokens** |
-* **Hard Production Safety Gate** (`skills/flagsmith-reaper/scripts/archive-flag.mjs`): Defaults to `--dry-run`, blocks archiving any flag still referenced in code, and requires `--apply --confirm-merged-pr <ref>` after human confirmation.
+  | **FlagReaper compact audit** | **543 chars** | **~136 tokens** | **91.9% fewer tokens** |
+* **Flagsmith CLI v2 + Guarded Archive & PR Chain** (`skills/flagsmith-reaper/scripts/archive-flag.mjs`, `reap-and-pr.mjs`): Prefers official `@flagsmith/cli` v2 (`flagsmith feature list --json`, `flagsmith feature update <name> --archive`) with non-destructive `PATCH { is_archived: true }` fallback, blocks archiving any flag still referenced in application code, and chains `git` + `npm test` + `gh pr create`.
 
 ---
 

@@ -18,7 +18,8 @@ export interface FlagCorrelation {
   disabledRequests: number;
   disabledErrors: number;
   disabledErrorRate: number;
-  errorRateDelta: number;
+  comparable: boolean;
+  errorRateDelta: number | null;
 }
 
 export interface TimeBucket {
@@ -131,6 +132,7 @@ export function getTelemetrySummary(windowCount = 60): TelemetrySummary {
       enabledRequests > 0 ? Number(((enabledErrors / enabledRequests) * 100).toFixed(1)) : 0;
     const disabledErrorRate =
       disabledRequests > 0 ? Number(((disabledErrors / disabledRequests) * 100).toFixed(1)) : 0;
+    const comparable = enabledRequests > 0 && disabledRequests > 0;
 
     correlations.push({
       flagName,
@@ -140,11 +142,15 @@ export function getTelemetrySummary(windowCount = 60): TelemetrySummary {
       disabledRequests,
       disabledErrors,
       disabledErrorRate,
-      errorRateDelta: Number((enabledErrorRate - disabledErrorRate).toFixed(1)),
+      comparable,
+      errorRateDelta: comparable ? Number((enabledErrorRate - disabledErrorRate).toFixed(1)) : null,
     });
   }
 
-  correlations.sort((a, b) => b.errorRateDelta - a.errorRateDelta);
+  correlations.sort((a, b) => {
+    if (a.comparable !== b.comparable) return a.comparable ? -1 : 1;
+    return (b.errorRateDelta ?? -999) - (a.errorRateDelta ?? -999);
+  });
 
   // 2-second time buckets for the last 40 seconds
   const now = Date.now();

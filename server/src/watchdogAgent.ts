@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import { config } from './config.js';
 import {
@@ -8,6 +11,11 @@ import {
 } from './flagsmith.js';
 import { callFlagsmithMcpTool, getMcpStatus } from './flagsmithMcp.js';
 import { getEventsSince, getTelemetrySummary, notifyStateChange } from './telemetry.js';
+
+const INCIDENTS_FILE = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../.watchdog-incidents.json'
+);
 
 export type IncidentStatus =
   | 'INVESTIGATING'
@@ -57,7 +65,27 @@ export interface IncidentRecord {
   timeline: AgentTimelineStep[];
 }
 
-const incidents: IncidentRecord[] = [];
+function loadPersistedIncidents(): IncidentRecord[] {
+  try {
+    if (fs.existsSync(INCIDENTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(INCIDENTS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed.slice(0, 15) as IncidentRecord[];
+    }
+  } catch {
+    // ignore corrupt local cache
+  }
+  return [];
+}
+
+function saveIncidents(list: IncidentRecord[]): void {
+  try {
+    fs.writeFileSync(INCIDENTS_FILE, JSON.stringify(list.slice(0, 15), null, 2), 'utf8');
+  } catch {
+    // non-fatal persistence failure
+  }
+}
+
+const incidents: IncidentRecord[] = loadPersistedIncidents();
 let activeInvestigation = false;
 let lastRollbackTimestampMs = 0;
 
@@ -84,6 +112,7 @@ function pushStep(incident: IncidentRecord, step: Omit<AgentTimelineStep, 'times
     timestamp: new Date().toISOString(),
   });
   incident.updatedAt = new Date().toISOString();
+  saveIncidents(incidents);
   notifyStateChange();
 }
 
@@ -182,10 +211,11 @@ async function runTool(
       })),
       correlations: summary.correlations,
     };
+    const topCorr = compact.correlations.find((c) => c.comparable) || compact.correlations[0];
     pushStep(incident, {
       kind: 'tool_result',
       title: 'Telemetry collected',
-      detail: `Error rate ${compact.errorRatePercent}% (${compact.errorCount}/${compact.totalRequests} reqs). Top correlation: ${compact.correlations[0]?.flagName ?? 'none'} (+${compact.correlations[0]?.errorRateDelta ?? 0}%).`,
+      detail: `Error rate ${compact.errorRatePercent}% (${compact.errorCount}/${compact.totalRequests} reqs). Top correlation: ${topCorr?.flagName ?? 'none'} (${topCorr?.comparable ? `+${topCorr.errorRateDelta}%` : 'always-on baseline'}).`,
     });
     return JSON.stringify(compact);
   }
@@ -194,14 +224,19 @@ async function runTool(
     const flags = await listFlagStates();
     const ctx = await getAdminContextInfo();
     let mcpUsed = false;
+    let mcpDetail = '';
 
     if (ctx && getMcpStatus().connected) {
       const mcpRes = await callFlagsmithMcpTool('list_project_features', {
-        project_id: ctx.projectId,
+        project_pk: ctx.projectId,
         environment: ctx.environmentId,
+        page_size: 20,
       });
-      if (mcpRes.ok) {
+      if (mcpRes.ok && mcpRes.text) {
         mcpUsed = true;
+        mcpDetail = ` [MCP ok: ${mcpRes.text.length} chars]`;
+      } else {
+        mcpDetail = ` [MCP fallback: ${mcpRes.error || 'unknown error'}]`;
       }
     }
 
@@ -209,8 +244,8 @@ async function runTool(
       kind: 'tool_result',
       title: mcpUsed
         ? 'Flagsmith MCP -> list_project_features'
-        : 'Flagsmith states fetched (REST)',
-      detail: flags.map((f) => `${f.name}=${f.enabled ? 'ON' : 'OFF'}`).join(', '),
+        : 'Flagsmith states fetched (REST fallback)',
+      detail: flags.map((f) => `${f.name}=${f.enabled ? 'ON' : 'OFF'}`).join(', ') + mcpDetail,
     });
     return JSON.stringify({
       transport: mcpUsed ? 'flagsmith-mcp (https://mcp.flagsmith.com)' : 'flagsmith-rest',
@@ -225,7 +260,7 @@ async function runTool(
 
     if (ctx && getMcpStatus().connected) {
       const mcpHealth = await callFlagsmithMcpTool('get_feature_health_events', {
-        project_id: ctx.projectId,
+        project_pk: String(ctx.projectId),
       });
       if (mcpHealth.ok && mcpHealth.text) {
         healthSummary = mcpHealth.text.slice(0, 300);
@@ -233,6 +268,12 @@ async function runTool(
           kind: 'tool_result',
           title: 'Flagsmith MCP -> get_feature_health_events',
           detail: healthSummary || 'Queried Flagsmith Feature Health events via MCP.',
+        });
+      } else {
+        pushStep(incident, {
+          kind: 'tool_result',
+          title: 'Flagsmith MCP -> get_feature_health_events (error)',
+          detail: mcpHealth.error || 'MCP call failed',
         });
       }
     }
@@ -282,21 +323,34 @@ async function runHeuristicFallback(incident: IncidentRecord): Promise<void> {
       flagName: string;
       enabledErrorRate: number;
       disabledErrorRate: number;
-      errorRateDelta: number;
+      comparable: boolean;
+      errorRateDelta: number | null;
     }>;
   };
 
-  const suspect = telemetry.correlations.find((c) => c.errorRateDelta >= 20);
+  // Prefer flags with true ON/OFF comparison delta, or explicitly named in stack trace
+  const stackFlagMatch = telemetry.topErrors[0]?.message.match(/\[flag=([a-zA-Z0-9_-]+)\]/);
+  const suspect =
+    telemetry.correlations.find(
+      (c) => c.comparable && c.errorRateDelta !== null && c.errorRateDelta >= 20
+    ) ||
+    (stackFlagMatch
+      ? telemetry.correlations.find((c) => c.flagName === stackFlagMatch[1])
+      : undefined);
+
   if (suspect) {
+    const delta = suspect.errorRateDelta ?? suspect.enabledErrorRate;
     await runTool(
       'propose_flag_rollback',
       {
         flagName: suspect.flagName,
         targetEnabled: false,
-        confidence: Math.min(99, Math.round(65 + suspect.errorRateDelta * 0.35)),
+        confidence: Math.min(99, Math.round(65 + delta * 0.35)),
         summary: `Disable ${suspect.flagName} immediately to halt the ${telemetry.errorRatePercent}% HTTP 500 spike.`,
         evidence: [
-          `Error rate with ${suspect.flagName}=ON is ${suspect.enabledErrorRate}% vs ${suspect.disabledErrorRate}% when OFF (+${suspect.errorRateDelta}% delta).`,
+          suspect.comparable
+            ? `Error rate with ${suspect.flagName}=ON is ${suspect.enabledErrorRate}% vs ${suspect.disabledErrorRate}% when OFF (+${suspect.errorRateDelta}% delta).`
+            : `${suspect.flagName} was explicitly implicated in failing stack traces (${suspect.enabledErrorRate}% error rate).`,
           telemetry.topErrors[0]
             ? `Primary exception (${telemetry.topErrors[0].count}x): ${telemetry.topErrors[0].message}`
             : 'Elevated HTTP 500 responses on POST /api/checkout.',

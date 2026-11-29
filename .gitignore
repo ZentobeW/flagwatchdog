@@ -2,5 +2,6 @@ node_modules/
 dist/
 .env
 .env.local
+.watchdog-incidents.json
 *.log
 .DS_Store

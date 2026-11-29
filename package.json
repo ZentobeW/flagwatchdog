@@ -8,7 +8,8 @@
     "dev:server": "npm run dev --prefix server",
     "dev:client": "npm run dev --prefix client",
     "dev": "npx concurrently -n API,UI -c cyan,yellow \"npm run dev:server\" \"npm run dev:client\"",
-    "build": "npm run build --prefix server && npm run build --prefix client"
+    "build": "npm run build --prefix server && npm run build --prefix client",
+    "test": "npm run build --prefix server && node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

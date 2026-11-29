@@ -477,8 +477,9 @@ export default function App() {
                   </span>
                   {guiltyCorr && (
                     <span className="interlock-chip">
-                      ERROR DELTA: ON {guiltyCorr.enabledErrorRate}% vs OFF{' '}
-                      {guiltyCorr.disabledErrorRate}% (+{guiltyCorr.errorRateDelta}%)
+                      {guiltyCorr.comparable
+                        ? `ERROR DELTA: ON ${guiltyCorr.enabledErrorRate}% vs OFF ${guiltyCorr.disabledErrorRate}% (+${guiltyCorr.errorRateDelta}%)`
+                        : `ERROR RATE (ON): ${guiltyCorr.enabledErrorRate}% (NO OFF BASELINE)`}
                     </span>
                   )}
                   <span className="interlock-chip">ACTION: PUBLISH FLAGSMITH v2 VERSION</span>
@@ -596,8 +597,9 @@ export default function App() {
                   <div className="flag-rack">
                     {flags.map((flag) => {
                       const corr = correlationByFlag.get(flag.name);
-                      const delta = corr?.errorRateDelta ?? 0;
-                      const isHot = delta >= 20;
+                      const comparable = Boolean(corr?.comparable);
+                      const delta = corr?.errorRateDelta ?? null;
+                      const isHot = comparable && delta !== null && delta >= 20;
                       return (
                         <div key={flag.name} className={`flag-slot ${isHot ? 'fault' : ''}`}>
                           <div className="flag-slot-top">
@@ -631,9 +633,13 @@ export default function App() {
 
                           <div className="flag-meta-row tabular">
                             <span>
-                              {corr
-                                ? `ON ${corr.enabledErrorRate}% · OFF ${corr.disabledErrorRate}%`
-                                : 'NO TRAFFIC YET'}
+                              {!corr
+                                ? 'NO TRAFFIC YET'
+                                : comparable
+                                  ? `ON ${corr.enabledErrorRate}% · OFF ${corr.disabledErrorRate}%`
+                                  : corr.enabledRequests > 0
+                                    ? `ALWAYS ON (${corr.enabledErrorRate}% ERR)`
+                                    : `ALWAYS OFF (${corr.disabledErrorRate}% ERR)`}
                             </span>
                             <span
                               style={{
@@ -641,13 +647,21 @@ export default function App() {
                                 color: isHot ? 'var(--signal-danger)' : 'var(--mute)',
                               }}
                             >
-                              Δ {delta > 0 ? `+${delta}%` : `${delta}%`}
+                              {comparable && delta !== null
+                                ? `Δ ${delta > 0 ? `+${delta}%` : `${delta}%`}`
+                                : 'Δ N/A'}
                             </span>
                           </div>
                           <div className="corr-track">
                             <div
                               className={`corr-fill ${isHot ? 'hot' : ''}`}
-                              style={{ width: `${Math.min(100, Math.max(0, corr?.enabledErrorRate ?? 0))}%` }}
+                              style={{
+                                width: `${
+                                  comparable
+                                    ? Math.min(100, Math.max(0, corr?.enabledErrorRate ?? 0))
+                                    : 0
+                                }%`,
+                              }}
                             />
                           </div>
                         </div>

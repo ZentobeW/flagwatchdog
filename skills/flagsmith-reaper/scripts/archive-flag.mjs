@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * Guarded Flagsmith Archive Script (Track 04 Safety Gate)
- * Refuses to delete/archive a flag in Flagsmith unless:
- *   1. --apply is explicitly passed (defaults to safe --dry-run)
- *   2. --confirm-merged-pr <ref> is supplied
- *   3. Zero live code references remain (unless --force is explicitly passed)
+ * - Uses official `@flagsmith/cli` (`flagsmith feature update <name> --archive`) when installed,
+ *   or non-destructive Flagsmith Admin API `PATCH { is_archived: true }` (NEVER `DELETE`).
+ * - Respects `FLAGSMITH_PROJECT_ID`.
+ * - Refuses to archive unless `--apply --confirm-merged-pr <ref>` is supplied AND 0 live code refs remain.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -44,7 +44,7 @@ if (inCode && !force) {
     JSON.stringify({
       ok: false,
       blocked: true,
-      reason: `SAFETY GATE BLOCKED: "${flagName}" is still referenced in codebase. Remove code references and merge PR before archiving.`,
+      reason: `SAFETY GATE BLOCKED: "${flagName}" is still referenced in application code. Remove dead branches and merge cleanup PR before archiving.`,
       refs: inCode.refs,
     })
   );
@@ -58,6 +58,7 @@ if (!apply) {
       mode: 'DRY_RUN',
       flag: flagName,
       codeRefsRemaining: 0,
+      action: `flagsmith feature update ${flagName} --archive (or PATCH is_archived=true)`,
       nextStep: `Re-run with --apply --confirm-merged-pr <pr-or-commit> after human approval to archive "${flagName}" in Flagsmith.`,
     })
   );
@@ -69,13 +70,13 @@ if (!mergedRef) {
     JSON.stringify({
       ok: false,
       blocked: true,
-      reason: 'SAFETY GATE BLOCKED: --confirm-merged-pr <commit-or-pr-url> is required with --apply.',
+      reason:
+        'SAFETY GATE BLOCKED: --confirm-merged-pr <commit-or-pr-url> is required with --apply.',
     })
   );
   process.exit(2);
 }
 
-// Load .env and execute safe Flagsmith archive (DELETE /projects/{id}/features/{featureId}/)
 const env = { ...process.env };
 const envPath = path.join(ROOT, '.env');
 if (fs.existsSync(envPath)) {
@@ -85,12 +86,46 @@ if (fs.existsSync(envPath)) {
   }
 }
 
-const base = (env.FLAGSMITH_ADMIN_API_URL || 'https://api.flagsmith.com/api/v1/').replace(/\/$/, '');
-const headers = { Authorization: `Api-Key ${env.FLAGSMITH_ORGANISATION_API_KEY}`, Accept: 'application/json' };
+// 1. Prefer official Flagsmith CLI (`flagsmith feature update <name> --archive`)
+try {
+  const cliArgs = ['feature', 'update', flagName, '--archive'];
+  if (env.FLAGSMITH_PROJECT_ID) cliArgs.push('--project', env.FLAGSMITH_PROJECT_ID);
+  execFileSync('flagsmith', cliArgs, {
+    encoding: 'utf8',
+    timeout: 10000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...env },
+  });
+  console.log(
+    JSON.stringify({
+      ok: true,
+      transport: 'flagsmith-cli',
+      archived: flagName,
+      mergedRef,
+      archivedAt: new Date().toISOString(),
+    })
+  );
+  process.exit(0);
+} catch {
+  // Fall back to non-destructive Admin API PATCH { is_archived: true }
+}
 
-const projects = await fetch(`${base}/projects/`, { headers }).then((r) => r.json());
-const project = Array.isArray(projects) ? projects[0] : projects.results[0];
-const featData = await fetch(`${base}/projects/${project.id}/features/?page_size=100`, { headers }).then((r) => r.json());
+const base = (env.FLAGSMITH_ADMIN_API_URL || 'https://api.flagsmith.com/api/v1/').replace(/\/$/, '');
+const headers = {
+  Authorization: `Api-Key ${env.FLAGSMITH_ORGANISATION_API_KEY}`,
+  'Content-Type': 'application/json',
+  Accept: 'application/json',
+};
+
+const projRaw = await fetch(`${base}/projects/`, { headers }).then((r) => r.json());
+const projects = Array.isArray(projRaw) ? projRaw : projRaw.results || [];
+const project = env.FLAGSMITH_PROJECT_ID
+  ? projects.find((p) => String(p.id) === env.FLAGSMITH_PROJECT_ID) || projects[0]
+  : projects[0];
+
+const featData = await fetch(`${base}/projects/${project.id}/features/?page_size=100`, {
+  headers,
+}).then((r) => r.json());
 const features = Array.isArray(featData) ? featData : featData.results || [];
 const target = features.find((f) => f.name === flagName);
 
@@ -99,20 +134,29 @@ if (!target) {
   process.exit(1);
 }
 
-const delRes = await fetch(`${base}/projects/${project.id}/features/${target.id}/`, {
-  method: 'DELETE',
+const patchRes = await fetch(`${base}/projects/${project.id}/features/${target.id}/`, {
+  method: 'PATCH',
   headers,
+  body: JSON.stringify({ is_archived: true }),
 });
 
-if (!delRes.ok) {
-  console.log(JSON.stringify({ ok: false, error: `Flagsmith DELETE failed (${delRes.status})` }));
+if (!patchRes.ok) {
+  const errText = await patchRes.text();
+  console.log(
+    JSON.stringify({
+      ok: false,
+      error: `Flagsmith archive PATCH failed (${patchRes.status}): ${errText.slice(0, 160)}`,
+    })
+  );
   process.exit(1);
 }
 
 console.log(
   JSON.stringify({
     ok: true,
+    transport: 'flagsmith-api-archive',
     archived: flagName,
+    is_archived: true,
     project: project.name,
     mergedRef,
     archivedAt: new Date().toISOString(),

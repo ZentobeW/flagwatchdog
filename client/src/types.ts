@@ -42,7 +42,8 @@ export interface FlagCorrelation {
   disabledRequests: number;
   disabledErrors: number;
   disabledErrorRate: number;
-  errorRateDelta: number;
+  comparable: boolean;
+  errorRateDelta: number | null;
 }
 
 export interface TimeBucket {
