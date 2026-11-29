@@ -134,6 +134,7 @@ export interface AppSnapshot {
 }
 
 export interface ReaperAuditReport {
+  transport?: 'flagsmith-cli' | 'flagsmith-api';
   project: string;
   env: string;
   killed_in_code: Array<{ flag: string; refs: string[] }>;
@@ -159,5 +160,14 @@ export interface ReaperGateCheck {
   flag?: string;
   reason?: string;
   refs?: string[];
+  action?: string;
   nextStep?: string;
+}
+
+export interface ReaperPrPlan {
+  ok: boolean;
+  mode?: string;
+  flag?: string;
+  plannedCommands?: string[];
+  error?: string;
 }

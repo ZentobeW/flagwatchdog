@@ -1,11 +1,32 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  GitPullRequest,
+  Moon,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Sun,
+  TriangleAlert,
+  Zap,
+} from 'lucide-react';
 import type {
+  AgentTimelineStep,
   AppSnapshot,
   IncidentRecord,
   ReaperAuditReport,
   ReaperBenchmark,
   ReaperGateCheck,
+  ReaperPrPlan,
 } from './types';
+
+/* ---------- Formatting ---------- */
 
 function formatTime(iso: string) {
   return new Date(iso).toLocaleTimeString('en-US', {
@@ -14,6 +35,17 @@ function formatTime(iso: string) {
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+const numberFmt = new Intl.NumberFormat('en-US');
+const moneyFmt = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+});
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${numberFmt.format(n)} ${n === 1 ? one : many}`;
 }
 
 function cleanDiagnosis(text: string): string {
@@ -40,10 +72,10 @@ function buildPostMortemMarkdown(inc: IncidentRecord): string {
   if (inc.proposedRollback) {
     const rollbackHeading =
       inc.status === 'REJECTED'
-        ? '## Surgical Rollback Proposal (Rejected by Operator)'
+        ? '## Rollback Proposal (Declined by Operator)'
         : inc.status === 'AWAITING_APPROVAL'
-          ? '## Surgical Rollback Proposal (Awaiting Approval)'
-          : '## Surgical Rollback Action (Human-Approved)';
+          ? '## Rollback Proposal (Awaiting Approval)'
+          : '## Rollback (Human-Approved)';
     lines.push(
       '',
       rollbackHeading,
@@ -76,167 +108,128 @@ function buildPostMortemMarkdown(inc: IncidentRecord): string {
   return lines.join('\n');
 }
 
-function statusChipClass(status: IncidentRecord['status']) {
-  switch (status) {
-    case 'AWAITING_APPROVAL':
-      return 'chip danger';
-    case 'VERIFIED_HEALTHY':
-    case 'ROLLED_BACK':
-      return 'chip healthy';
-    case 'INVESTIGATING':
-    case 'VERIFYING':
-      return 'chip warn';
-    case 'REJECTED':
-    case 'ERROR':
-      return 'chip danger';
-    default:
-      return 'chip';
+const STATUS: Record<IncidentRecord['status'], { label: string; tone: '' | 'ok' | 'warn' | 'bad' }> = {
+  INVESTIGATING: { label: 'Investigating', tone: 'warn' },
+  AWAITING_APPROVAL: { label: 'Needs approval', tone: 'bad' },
+  VERIFYING: { label: 'Verifying', tone: 'warn' },
+  VERIFIED_HEALTHY: { label: 'Resolved', tone: 'ok' },
+  ROLLED_BACK: { label: 'Still failing', tone: 'bad' },
+  REJECTED: { label: 'Declined', tone: '' },
+  NO_ACTION_NEEDED: { label: 'No action', tone: '' },
+  ERROR: { label: 'Error', tone: 'bad' },
+};
+
+const STEP_KIND: Record<AgentTimelineStep['kind'], string> = {
+  tool_call: 'Call',
+  tool_result: 'Result',
+  analysis: 'Analysis',
+  decision: 'Decision',
+  action: 'Action',
+};
+
+/* ---------- Color scheme (follows system, with a two-state override) ---------- */
+
+type Scheme = 'light' | 'dark';
+const SCHEME_KEY = 'color-scheme';
+const darkQuery = typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+function readStoredScheme(): Scheme | null {
+  try {
+    const v = localStorage.getItem(SCHEME_KEY);
+    return v === 'light' || v === 'dark' ? v : null;
+  } catch {
+    return null;
   }
 }
 
-function traceTagLabel(title: string): { label: string; cls: string } {
-  if (title.includes('MCP ->')) {
-    return { label: `[${title.replace('Flagsmith ', '')}]`, cls: 'trace-tag mcp' };
-  }
-  if (title.includes('Rollback staged')) {
-    return { label: '[INTERLOCK PAUSED]', cls: 'trace-tag interlock' };
-  }
-  if (title.includes('Rollback executed')) {
-    return { label: '[ADMIN v2 ROLLBACK]', cls: 'trace-tag mcp' };
-  }
-  if (title.includes('Telemetry')) {
-    return { label: '[TELEMETRY]', cls: 'trace-tag' };
-  }
-  if (title.includes('version history')) {
-    return { label: '[ADMIN v2 LEDGER]', cls: 'trace-tag' };
-  }
-  if (title.startsWith('Tool:')) {
-    return { label: `[${title.replace('Tool: ', 'CALL ')}]`, cls: 'trace-tag' };
-  }
-  return { label: `[${title.toUpperCase().slice(0, 22)}]`, cls: 'trace-tag' };
+function applyScheme(stored: Scheme | null) {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (meta) meta.content = stored ?? 'light dark';
 }
 
-/* Custom Oscilloscope-Threshold Brand Logo (adapts cleanly to Daylight & Night Ops) */
-function FlagWatchdogLogo() {
+function useColorScheme() {
+  const [system, setSystem] = useState<Scheme>(darkQuery?.matches ? 'dark' : 'light');
+  const [stored, setStored] = useState<Scheme | null>(readStoredScheme);
+
+  useEffect(() => {
+    const onSystem = (e: MediaQueryListEvent) => setSystem(e.matches ? 'dark' : 'light');
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SCHEME_KEY) return;
+      const next = readStoredScheme();
+      setStored(next);
+      applyScheme(next);
+    };
+    darkQuery?.addEventListener('change', onSystem);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      darkQuery?.removeEventListener('change', onSystem);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const rendered: Scheme = stored ?? system;
+
+  const toggle = useCallback(() => {
+    const target: Scheme = rendered === 'dark' ? 'light' : 'dark';
+    const next = target === system ? null : target;
+    try {
+      if (next) localStorage.setItem(SCHEME_KEY, next);
+      else localStorage.removeItem(SCHEME_KEY);
+    } catch {
+      // Storage blocked: still apply for this visit
+    }
+    setStored(next);
+    applyScheme(next);
+  }, [rendered, system]);
+
+  return { rendered, toggle };
+}
+
+/* ---------- Small pieces ---------- */
+
+function Logo() {
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 120 120"
-      width="28"
-      height="28"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect x="8" y="8" width="104" height="104" rx="10" stroke="currentColor" strokeWidth="4.5" />
-      <line
-        x1="18"
-        y1="36"
-        x2="102"
-        y2="36"
-        stroke="var(--hairline)"
-        strokeWidth="1.5"
-        strokeDasharray="2 3"
-      />
-      <line
-        x1="18"
-        y1="60"
-        x2="102"
-        y2="60"
-        stroke="var(--hairline)"
-        strokeWidth="1"
-        strokeDasharray="2 3"
-      />
-      <line
-        x1="18"
-        y1="84"
-        x2="102"
-        y2="84"
-        stroke="var(--hairline)"
-        strokeWidth="1.5"
-        strokeDasharray="2 3"
-      />
-      <line
-        x1="18"
-        y1="46"
-        x2="102"
-        y2="46"
-        stroke="var(--signal-danger)"
-        strokeWidth="3"
-        strokeDasharray="4 3"
-      />
+    <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="currentColor" />
       <path
-        d="M22 76H38L52 32L66 76L76 56H98"
-        stroke="currentColor"
-        strokeWidth="5"
-        strokeLinecap="square"
-        strokeLinejoin="miter"
+        d="M7 18h4l3-8 4 13 3-7h4"
+        fill="none"
+        stroke="var(--surface)"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-      <circle
-        cx="52"
-        cy="32"
-        r="6"
-        fill="var(--signal-danger)"
-        stroke="currentColor"
-        strokeWidth="2.5"
-      />
-      <circle cx="52" cy="32" r="1.6" fill="var(--on-accent)" />
     </svg>
   );
 }
 
-/* Monoline 1.6px Inline Hardware Icons */
-function IconSun() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <circle cx="8" cy="8" r="3" />
-      <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" />
-    </svg>
-  );
+function StatusBadge({ status }: { status: IncidentRecord['status'] }) {
+  const s = STATUS[status];
+  return <span className={`badge ${s.tone}`}>{s.label}</span>;
 }
 
-function IconMoon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <path d="M13 9.8A5.5 5.5 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8Z" />
-    </svg>
-  );
-}
+type Mode = 'watchdog' | 'reaper';
+const MODES: Array<{ id: Mode; label: string }> = [
+  { id: 'watchdog', label: 'Watchdog' },
+  { id: 'reaper', label: 'Flag cleanup' },
+];
 
-function IconLock() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <rect x="3" y="7" width="10" height="7" rx="1" />
-      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-    </svg>
-  );
-}
-
-function IconCopy() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <rect x="5" y="5" width="9" height="9" rx="1" />
-      <path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2" />
-    </svg>
-  );
-}
+/* ---------- App ---------- */
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [mode, setMode] = useState<'watchdog' | 'reaper'>('watchdog');
-  const [theme, setTheme] = useState<'daylight' | 'night'>('daylight');
+  const [mode, setMode] = useState<Mode>('watchdog');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { rendered: scheme, toggle: toggleScheme } = useColorScheme();
 
-  // Track 04 FlagReaper live state
   const [reaperAudit, setReaperAudit] = useState<ReaperAuditReport | null>(null);
   const [reaperBench, setReaperBench] = useState<ReaperBenchmark | null>(null);
   const [reaperGate, setReaperGate] = useState<ReaperGateCheck | null>(null);
+  const [gateFlag, setGateFlag] = useState<string>('dynamic_pricing_v2');
   const [reaperLoading, setReaperLoading] = useState(false);
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
+  const [prPlan, setPrPlan] = useState<ReaperPrPlan | null>(null);
 
   useEffect(() => {
     const es = new EventSource('/api/stream');
@@ -293,10 +286,14 @@ export default function App() {
         }).then((r) => r.json()),
       ]);
       if (auditRes.ok) setReaperAudit(auditRes.report);
+      else setBannerError(auditRes.error || 'The audit script failed.');
       if (benchRes.ok) setReaperBench(benchRes);
-      if (gateRes) setReaperGate(gateRes);
+      if (gateRes) {
+        setReaperGate(gateRes);
+        setGateFlag('dynamic_pricing_v2');
+      }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Failed to load FlagReaper telemetry');
+      setBannerError(err instanceof Error ? err.message : 'Failed to load the cleanup audit');
     } finally {
       setReaperLoading(false);
     }
@@ -314,11 +311,12 @@ export default function App() {
   );
   const investigatingIncident = snapshot?.incidents.find((i) => i.status === 'INVESTIGATING');
 
-  // [ENTER] keyboard shortcut for guarded rollback interlock
+  // Enter approves the pending rollback (only when focus isn't on another control)
   useEffect(() => {
     if (!pendingIncident || mode !== 'watchdog') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.repeat && document.activeElement?.tagName !== 'BUTTON') {
+      const tag = document.activeElement?.tagName;
+      if (e.key === 'Enter' && !e.repeat && tag !== 'BUTTON' && tag !== 'INPUT' && tag !== 'SUMMARY') {
         void callApi(`/api/incidents/${pendingIncident.id}/approve`, undefined, 'approve');
       }
     };
@@ -332,11 +330,29 @@ export default function App() {
       setCopiedId(inc.id);
       setTimeout(() => setCopiedId((prev) => (prev === inc.id ? null : prev)), 2000);
     } catch {
-      setBannerError('Could not copy post-mortem to clipboard.');
+      setBannerError('Could not copy the post-mortem to the clipboard.');
+    }
+  }
+
+  async function previewPrPlan(flagName: string) {
+    setBusyAction('pr-plan');
+    try {
+      const res = await fetch('/api/reaper/pr-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ flag: flagName }),
+      });
+      setPrPlan((await res.json()) as ReaperPrPlan);
+    } catch (err) {
+      setPrPlan({ ok: false, error: err instanceof Error ? err.message : 'Network error' });
+    } finally {
+      setBusyAction(null);
     }
   }
 
   async function testGateForFlag(flagName: string) {
+    setGateFlag(flagName);
+    setPrPlan(null);
     setBusyAction(`gate-${flagName}`);
     try {
       const res = await fetch('/api/reaper/check-gate', {
@@ -350,827 +366,916 @@ export default function App() {
     }
   }
 
-  if (!snapshot) {
-    return (
-      <div className="chassis">
-        <div className="empty-note mono">INITIALIZING SSE LINK TO FLAGWATCHDOG (:4000)...</div>
-      </div>
-    );
+  function onTabKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const idx = MODES.findIndex((m) => m.id === mode);
+    const next = MODES[(idx + (e.key === 'ArrowRight' ? 1 : MODES.length - 1)) % MODES.length];
+    setMode(next.id);
+    document.getElementById(`tab-${next.id}`)?.focus();
   }
 
-  const { integration, telemetry, flags, auditLogs, incidents } = snapshot;
-  const correlationByFlag = new Map(telemetry.correlations.map((c) => [c.flagName, c]));
-
-  const ledClass = pendingIncident
-    ? 'hw-led danger'
+  const systemTone = pendingIncident
+    ? 'bad'
     : investigatingIncident || activeVerifyIncident?.status === 'VERIFYING'
-      ? 'hw-led warn'
-      : 'hw-led';
-
-  const guiltyCorr = pendingIncident?.proposedRollback
-    ? correlationByFlag.get(pendingIncident.proposedRollback.flagName)
-    : undefined;
+      ? 'warn pulse'
+      : 'ok';
+  const systemLabel = pendingIncident
+    ? 'Needs approval'
+    : investigatingIncident
+      ? 'Investigating'
+      : activeVerifyIncident?.status === 'VERIFYING'
+        ? 'Verifying'
+        : 'Healthy';
 
   return (
     <>
-      {/* 48px Fixed Top Instrument Bezel */}
-      <header className="bezel">
-        <div className="bezel-left">
-          <FlagWatchdogLogo />
-          <div className="wordmark">
-            <span>FLAGWATCHDOG</span>
-            <span className="wordmark-sep">//</span>
-            <span className="wordmark-sub">RELEASE SAFETY INSTRUMENT</span>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <Logo />
+            FlagWatchdog
           </div>
-          <span
-            className={ledClass}
-            title={
-              pendingIncident
-                ? 'INTERLOCK ACTIVE: AWAITING HUMAN APPROVAL'
-                : investigatingIncident
-                  ? 'INVESTIGATING ANOMALY'
-                  : 'SYSTEM NOMINAL'
-            }
-          />
-        </div>
 
-        <div className="bezel-center">
-          <div className="heartbeat-readout tabular">
-            <span className="heartbeat-live">SSE: LIVE</span>
-            <span>·</span>
-            <span>
-              {snapshot.mcp?.connected ? `${snapshot.mcp.toolCount} MCP TOOLS` : 'MCP OFFLINE'}
-            </span>
-            <span>·</span>
-            <span>
-              {integration.geminiLive ? integration.geminiModel.toUpperCase() : 'FALLBACK'}
-            </span>
-            <span>·</span>
-            <span>ENV: {integration.flagsmithSdkLive ? 'DEVELOPMENT' : 'SANDBOX'}</span>
+          <div className="tabs" role="tablist" aria-label="Views" onKeyDown={onTabKey}>
+            {MODES.map((m) => (
+              <button
+                key={m.id}
+                id={`tab-${m.id}`}
+                type="button"
+                role="tab"
+                className="tab"
+                aria-selected={mode === m.id}
+                tabIndex={mode === m.id ? 0 : -1}
+                onClick={() => setMode(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
-        </div>
 
-        <div className="bezel-right">
-          <div className="segmented" role="tablist" aria-label="Workspace Mode">
+          <div className="topbar-end">
+            {snapshot && (
+              <div className="conn" aria-label="Connections">
+                <span className="conn-item">
+                  <span className={`dot ${systemTone}`} aria-hidden="true" />
+                  {systemLabel}
+                </span>
+                <span className="conn-item">
+                  <span
+                    className={`dot ${snapshot.integration.flagsmithSdkLive ? 'ok' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {snapshot.integration.flagsmithSdkLive ? 'Flagsmith' : 'Sandbox'}
+                </span>
+                <span className="conn-item conn-extra">
+                  <span className={`dot ${snapshot.mcp?.connected ? 'ok' : ''}`} aria-hidden="true" />
+                  {snapshot.mcp?.connected ? `MCP · ${snapshot.mcp.toolCount} tools` : 'MCP offline'}
+                </span>
+                <span className="conn-item conn-extra">
+                  <span
+                    className={`dot ${snapshot.integration.geminiLive ? 'ok' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {snapshot.integration.geminiLive ? snapshot.integration.geminiModel : 'Rule-based agent'}
+                </span>
+              </div>
+            )}
             <button
-              role="tab"
-              aria-selected={mode === 'watchdog'}
-              className={`seg-btn ${mode === 'watchdog' ? 'active' : ''}`}
-              onClick={() => setMode('watchdog')}
+              type="button"
+              className="btn ghost icon"
+              onClick={toggleScheme}
+              aria-label={scheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={scheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             >
-              WATCHDOG [T02]
-            </button>
-            <button
-              role="tab"
-              aria-selected={mode === 'reaper'}
-              className={`seg-btn ${mode === 'reaper' ? 'active' : ''}`}
-              onClick={() => setMode('reaper')}
-            >
-              FLAGREAPER [T04]
+              {scheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
           </div>
-
-          <button
-            className="theme-btn"
-            onClick={() => setTheme((t) => (t === 'daylight' ? 'night' : 'daylight'))}
-            aria-label="Toggle Daylight and Night Ops theme"
-          >
-            {theme === 'daylight' ? <IconMoon /> : <IconSun />}
-            {theme === 'daylight' ? 'NIGHT OPS' : 'DAYLIGHT'}
-          </button>
         </div>
       </header>
 
-      <main className="chassis">
+      <main
+        className="page"
+        role="tabpanel"
+        aria-labelledby={`tab-${mode}`}
+        id={`panel-${mode}`}
+      >
         {bannerError && (
-          <div className="interlock-bay">
-            <div className="interlock-inner">
-              <div>
-                <div className="interlock-eyebrow">SYSTEM FAULT</div>
-                <div className="mono">{bannerError}</div>
-              </div>
-              <button className="btn-hw" onClick={() => setBannerError(null)}>
-                DISMISS
-              </button>
-            </div>
+          <div className="alert" role="alert">
+            <span>{bannerError}</span>
+            <button type="button" className="btn sm" onClick={() => setBannerError(null)}>
+              Dismiss
+            </button>
           </div>
         )}
 
-        {/* Safety Interlock Bay — Activates ONLY when Gemini stages AWAITING_APPROVAL */}
-        {mode === 'watchdog' && pendingIncident?.proposedRollback && (
-          <section className="interlock-bay" aria-live="assertive">
-            <div className="hazard-strip" />
-            <div className="interlock-inner">
-              <div>
-                <div className="interlock-eyebrow">
-                  <IconLock />
-                  SAFETY INTERLOCK ENGAGED · {pendingIncident.id} · HUMAN AUTHORIZATION REQUIRED
+        {!snapshot ? (
+          <div className="card">
+            <div className="empty">Connecting to the API on port 4000…</div>
+          </div>
+        ) : mode === 'watchdog' ? (
+          <WatchdogView
+            snapshot={snapshot}
+            busyAction={busyAction}
+            copiedId={copiedId}
+            pendingIncident={pendingIncident}
+            activeVerifyIncident={activeVerifyIncident}
+            callApi={callApi}
+            copyPostMortem={copyPostMortem}
+          />
+        ) : (
+          <ReaperView
+            audit={reaperAudit}
+            bench={reaperBench}
+            gate={reaperGate}
+            gateFlag={gateFlag}
+            loading={reaperLoading}
+            busyAction={busyAction}
+            prPlan={prPlan}
+            onReload={() => void loadReaperData()}
+            onCheck={(f) => void testGateForFlag(f)}
+            onPreviewPr={(f) => void previewPrPlan(f)}
+          />
+        )}
+      </main>
+    </>
+  );
+}
+
+/* ---------- Watchdog ---------- */
+
+interface WatchdogProps {
+  snapshot: AppSnapshot;
+  busyAction: string | null;
+  copiedId: string | null;
+  pendingIncident?: IncidentRecord;
+  activeVerifyIncident?: IncidentRecord;
+  callApi: (url: string, body?: Record<string, unknown>, actionKey?: string) => Promise<void>;
+  copyPostMortem: (inc: IncidentRecord) => void;
+}
+
+function WatchdogView({
+  snapshot,
+  busyAction,
+  copiedId,
+  pendingIncident,
+  activeVerifyIncident,
+  callApi,
+  copyPostMortem,
+}: WatchdogProps) {
+  const { telemetry, flags, auditLogs, incidents } = snapshot;
+  const correlationByFlag = new Map(telemetry.correlations.map((c) => [c.flagName, c]));
+  const proposal = pendingIncident?.proposedRollback;
+  const guiltyCorr = proposal ? correlationByFlag.get(proposal.flagName) : undefined;
+  const verification = activeVerifyIncident?.verification;
+  const verified = activeVerifyIncident?.status === 'VERIFIED_HEALTHY';
+
+  return (
+    <>
+      {pendingIncident && proposal && (
+        <section className="card approval" aria-labelledby="approval-title">
+          <div className="approval-top">
+            <ShieldAlert size={16} aria-hidden="true" />
+            The agent wants to change a flag. Nothing happens until you approve.
+          </div>
+          <div className="approval-main">
+            <div>
+              <h2 id="approval-title">
+                Turn {proposal.targetEnabled ? 'on' : 'off'}{' '}
+                <span className="mono">{proposal.flagName}</span>?
+              </h2>
+              <p className="approval-summary">{proposal.summary}</p>
+              <div className="facts">
+                <div>
+                  <div className="fact-label">Confidence</div>
+                  <div className="fact-value">{proposal.confidence}%</div>
                 </div>
-                <h2 className="interlock-title">
-                  Stage Flagsmith v2 Rollback:{' '}
-                  <span className="mono">{pendingIncident.proposedRollback.flagName}</span> →{' '}
-                  {pendingIncident.proposedRollback.targetEnabled ? 'ON' : 'OFF'}
-                </h2>
-                <div className="interlock-metrics tabular">
-                  <span className="interlock-chip hot">
-                    CONFIDENCE: {pendingIncident.proposedRollback.confidence}%
+                {guiltyCorr &&
+                  (guiltyCorr.comparable ? (
+                    <div>
+                      <div className="fact-label">Error rate with flag on / off</div>
+                      <div className="fact-value">
+                        {guiltyCorr.enabledErrorRate}% / {guiltyCorr.disabledErrorRate}%
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="fact-label">Error rate with flag on</div>
+                      <div className="fact-value">
+                        {guiltyCorr.enabledErrorRate}%{' '}
+                        <span className="subtle" style={{ fontWeight: 400 }}>
+                          (no “off” traffic to compare)
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                <div>
+                  <div className="fact-label">Incident</div>
+                  <div className="fact-value mono">{pendingIncident.id}</div>
+                </div>
+              </div>
+              {proposal.evidence.length > 0 && (
+                <ul className="evidence">
+                  {proposal.evidence.map((ev, idx) => (
+                    <li key={idx}>{ev}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="approval-actions">
+              <button
+                type="button"
+                className="btn danger"
+                disabled={busyAction === 'approve'}
+                onClick={() => callApi(`/api/incidents/${pendingIncident.id}/approve`, undefined, 'approve')}
+              >
+                Turn {proposal.targetEnabled ? 'on' : 'off'} flag <kbd>Enter</kbd>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busyAction === 'reject'}
+                onClick={() => callApi(`/api/incidents/${pendingIncident.id}/reject`, undefined, 'reject')}
+              >
+                Leave it as is
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeVerifyIncident && verification && (
+        <div className={`recovery ${verified ? 'ok' : ''}`} role="status">
+          <div className="recovery-left">
+            <span className="segments" aria-hidden="true">
+              {Array.from({ length: verification.targetRequests }).map((_, idx) => (
+                <i key={idx} className={idx < verification.checkedRequests ? 'on' : ''} />
+              ))}
+            </span>
+            <span>
+              {verified ? (
+                <>
+                  <strong>Recovered.</strong> Error rate {verification.preErrorRate}% →{' '}
+                  {verification.postErrorRate}% · {plural(verification.ordersProtected, 'order')} completed (
+                  {moneyFmt.format(verification.estimatedRevenueProtected)})
+                </>
+              ) : (
+                <>
+                  <strong>Checking the rollback.</strong> {verification.checkedRequests} of{' '}
+                  {verification.targetRequests} requests checked
+                </>
+              )}
+            </span>
+          </div>
+          <button type="button" className="btn sm" onClick={() => copyPostMortem(activeVerifyIncident)}>
+            {copiedId === activeVerifyIncident.id ? <Check size={14} /> : <Copy size={14} />}
+            {copiedId === activeVerifyIncident.id ? 'Copied' : 'Copy post-mortem'}
+          </button>
+        </div>
+      )}
+
+      <div className="split">
+        <div className="stack">
+          <section className="card stats" aria-label="Checkout health">
+            <div className="stat">
+              <div className="stat-label">Error rate</div>
+              <div className={`stat-value ${telemetry.errorRate >= 20 ? 'bad' : ''}`}>
+                {telemetry.errorRate.toFixed(1)}%
+              </div>
+              <div className="stat-sub">HTTP 500s, last {telemetry.windowSize} requests</div>
+            </div>
+            <div className="stat">
+              <div className="stat-label">Failed requests</div>
+              <div className="stat-value">{numberFmt.format(telemetry.errorCount)}</div>
+              <div className="stat-sub">of {numberFmt.format(telemetry.totalRequests)}</div>
+            </div>
+            <div className="stat">
+              <div className="stat-label">Avg latency</div>
+              <div className="stat-value">{telemetry.avgLatencyMs} ms</div>
+              <div className="stat-sub">POST /api/checkout</div>
+            </div>
+            <div className="stat">
+              <div className="stat-label">Traffic</div>
+              <div className="stat-value">{snapshot.trafficRunning ? '1.5/s' : 'Off'}</div>
+              <div className="stat-sub">{snapshot.trafficRunning ? 'Simulated shoppers' : 'Start it on the right'}</div>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="chart-title">
+            <div className="card-head">
+              <h2 className="card-title" id="chart-title">
+                Checkout errors
+              </h2>
+              <div className="legend" aria-hidden="true">
+                <span>
+                  <i className="dot ok" /> OK
+                </span>
+                <span>
+                  <i className="dot warn" /> Some errors
+                </span>
+                <span>
+                  <i className="dot bad" /> Over 35%
+                </span>
+                <span>
+                  <i className="dash" /> Agent starts
+                </span>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="chart" role="img" aria-label={`Error rate per 2-second window. Current rate ${telemetry.errorRate}%.`}>
+                <div className="threshold" aria-hidden="true" />
+                {telemetry.buckets.map((b, i) => {
+                  const cls =
+                    b.total === 0 ? 'idle' : b.errorRate >= 35 ? 'bad' : b.errors > 0 ? 'warn' : '';
+                  return (
+                    <div
+                      key={i}
+                      className="chart-col"
+                      title={`${b.second} · ${b.errors}/${b.total} errors (${b.errorRate}%)`}
+                    >
+                      <div
+                        className={`bar ${cls}`}
+                        style={{ height: b.total === 0 ? '3%' : `${Math.max(6, b.errorRate)}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="chart-axis">
+                <span>40 s ago</span>
+                <span>Now</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="incidents-title">
+            <div className="card-head">
+              <h2 className="card-title" id="incidents-title">
+                Incidents
+              </h2>
+              <span className="subtle">
+                {snapshot.mcp?.connected
+                  ? `Flagsmith MCP v${snapshot.mcp.serverVersion}`
+                  : 'Flagsmith REST'}
+              </span>
+            </div>
+            {incidents.length === 0 ? (
+              <div className="empty">
+                No incidents yet. Start traffic and turn on{' '}
+                <span className="mono">dynamic_pricing_v2</span> to see the agent work.
+              </div>
+            ) : (
+              <div className="incidents" style={{ marginTop: 8 }}>
+                {incidents.map((inc, idx) => (
+                  <details key={inc.id} className="incident" open={idx === 0}>
+                    <summary>
+                      <span className="incident-id">{inc.id}</span>
+                      <StatusBadge status={inc.status} />
+                      <span className="incident-meta">
+                        {formatTime(inc.createdAt)} · {inc.engine}
+                      </span>
+                      <ChevronRight size={16} className="incident-chevron" aria-hidden="true" />
+                    </summary>
+                    <div className="incident-body">
+                      <p className="incident-trigger">{inc.triggerReason}</p>
+                      {inc.diagnosis && <p className="diagnosis">{cleanDiagnosis(inc.diagnosis)}</p>}
+                      <ol className="timeline" aria-label="Agent steps">
+                        {inc.timeline.map((step, i) => (
+                          <li key={i}>
+                            <time dateTime={step.timestamp}>{formatTime(step.timestamp)}</time>
+                            <span className={`step-kind ${step.kind}`}>{STEP_KIND[step.kind]}</span>
+                            <div>
+                              <div className="step-title">{step.title.replace(/^Tool: /, '')}</div>
+                              {step.detail && step.detail !== 'No arguments' && (
+                                <div className="step-detail">{step.detail}</div>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                      {inc.proposedRollback && (
+                        <details className="raw">
+                          <summary>Proposed change (JSON)</summary>
+                          <pre>{JSON.stringify(inc.proposedRollback, null, 2)}</pre>
+                        </details>
+                      )}
+                      <div className="incident-foot">
+                        <button type="button" className="btn sm" onClick={() => copyPostMortem(inc)}>
+                          {copiedId === inc.id ? <Check size={14} /> : <Copy size={14} />}
+                          {copiedId === inc.id ? 'Copied' : 'Copy post-mortem'}
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="card" aria-labelledby="requests-title">
+            <div className="card-head">
+              <h2 className="card-title" id="requests-title">
+                Recent requests
+              </h2>
+              <span className="subtle">{plural(telemetry.recentEvents.length, 'request')}</span>
+            </div>
+            <div className="card-body">
+              {telemetry.recentEvents.length === 0 ? (
+                <div className="empty">Requests appear here once traffic is running.</div>
+              ) : (
+                <div className="requests">
+                  {telemetry.recentEvents.map((ev) => {
+                    const failed = ev.status >= 500;
+                    return (
+                      <div key={ev.id} className={`req ${failed ? 'err' : ''}`}>
+                        <time dateTime={ev.timestamp}>{formatTime(ev.timestamp)}</time>
+                        <span className={`badge ${failed ? 'bad' : 'ok'}`}>{ev.status}</span>
+                        <span className="lat">{ev.latencyMs} ms</span>
+                        <span className="msg" title={ev.error || `${ev.userId} · checkout OK`}>
+                          {ev.error ? ev.error : `${ev.userId} · checkout OK`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <aside className="stack">
+          <section className="card" aria-labelledby="traffic-title">
+            <div className="card-head">
+              <h2 className="card-title" id="traffic-title">
+                Simulated traffic
+              </h2>
+            </div>
+            <div className="card-body controls">
+              <div className="controls-row">
+                {snapshot.trafficRunning ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busyAction === 'traffic'}
+                    onClick={() => callApi('/api/traffic/stop', undefined, 'traffic')}
+                  >
+                    <Square size={14} /> Stop
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busyAction === 'traffic'}
+                    onClick={() => callApi('/api/traffic/start', undefined, 'traffic')}
+                  >
+                    <Play size={14} /> Start
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyAction === 'burst'}
+                  onClick={() => callApi('/api/traffic/burst', undefined, 'burst')}
+                  title="Send 6 checkout requests now"
+                >
+                  <Zap size={14} /> Send 6
+                </button>
+              </div>
+              <div className="controls-row">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyAction === 'investigate'}
+                  onClick={() => callApi('/api/watchdog/investigate', undefined, 'investigate')}
+                >
+                  <Search size={14} /> Investigate
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyAction === 'clear'}
+                  onClick={() => callApi('/api/telemetry/clear', undefined, 'clear')}
+                >
+                  <RotateCcw size={14} /> Clear data
+                </button>
+              </div>
+              <label className="setting">
+                <span className="setting-text">
+                  <span>Auto-investigate</span>
+                  <span className="setting-hint">Run the agent when errors pass 35%</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  {...({ switch: '' } as Record<string, string>)}
+                  checked={snapshot.autoWatchdogEnabled}
+                  onChange={(e) => callApi('/api/watchdog/auto', { enabled: e.target.checked })}
+                />
+              </label>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="flags-title">
+            <div className="card-head">
+              <h2 className="card-title" id="flags-title">
+                Flags
+              </h2>
+              <span className="subtle">
+                {snapshot.integration.flagsmithSdkLive ? 'Development' : 'Sandbox'}
+              </span>
+            </div>
+            <div className="card-body">
+              <ul className="flag-list">
+                {flags.map((flag) => {
+                  const corr = correlationByFlag.get(flag.name);
+                  const comparable = Boolean(corr?.comparable);
+                  const delta = comparable ? (corr?.errorRateDelta ?? null) : null;
+                  const hot = delta !== null && delta >= 20;
+                  return (
+                    <li key={flag.name} className="flag">
+                      <label>
+                        <span className="flag-name">{flag.name}</span>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          {...({ switch: '' } as Record<string, string>)}
+                          checked={flag.enabled}
+                          disabled={busyAction === `flag-${flag.name}`}
+                          onChange={(e) =>
+                            callApi(
+                              `/api/flags/${encodeURIComponent(flag.name)}/toggle`,
+                              { enabled: e.target.checked },
+                              `flag-${flag.name}`
+                            )
+                          }
+                        />
+                      </label>
+                      <div className="flag-stats">
+                        <span>
+                          {!corr
+                            ? 'No traffic yet'
+                            : comparable
+                              ? `Errors: ${corr.enabledErrorRate}% on · ${corr.disabledErrorRate}% off`
+                              : corr.enabledRequests > 0
+                                ? `Always on · ${corr.enabledErrorRate}% errors`
+                                : `Always off · ${corr.disabledErrorRate}% errors`}
+                        </span>
+                        {delta !== null && delta !== 0 ? (
+                          <span className={hot ? 'hot' : ''}>
+                            {delta > 0 ? '+' : ''}
+                            {delta}%
+                          </span>
+                        ) : (
+                          corr &&
+                          !comparable && (
+                            <span title="This flag hasn't been both on and off in the current window, so there is nothing to compare">
+                              No baseline
+                            </span>
+                          )
+                        )}
+                      </div>
+                      {comparable && corr && (
+                        <div className="meter" aria-hidden="true">
+                          <i
+                            className={hot ? 'hot' : ''}
+                            style={{ width: `${Math.min(100, Math.max(0, corr.enabledErrorRate))}%` }}
+                          />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="history-title">
+            <div className="card-head">
+              <h2 className="card-title" id="history-title">
+                Change history
+              </h2>
+            </div>
+            <div className="card-body">
+              {auditLogs.length === 0 ? (
+                <div className="empty">No changes recorded.</div>
+              ) : (
+                <ul className="history">
+                  {auditLogs.slice(0, 6).map((row) => (
+                    <li key={row.id}>
+                      <div>{row.log}</div>
+                      <div className="history-meta">
+                        <span>{row.author}</span>
+                        <time dateTime={row.createdAt}>{formatTime(row.createdAt)}</time>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+/* ---------- Flag cleanup (Reaper) ---------- */
+
+interface ReaperProps {
+  audit: ReaperAuditReport | null;
+  bench: ReaperBenchmark | null;
+  gate: ReaperGateCheck | null;
+  gateFlag: string;
+  loading: boolean;
+  busyAction: string | null;
+  prPlan: ReaperPrPlan | null;
+  onReload: () => void;
+  onCheck: (flag: string) => void;
+  onPreviewPr: (flag: string) => void;
+}
+
+function ReaperView({
+  audit,
+  bench,
+  gate,
+  gateFlag,
+  loading,
+  busyAction,
+  prPlan,
+  onReload,
+  onCheck,
+  onPreviewPr,
+}: ReaperProps) {
+  const candidates = audit
+    ? Array.from(
+        new Set([
+          ...audit.killed_in_code.map((f) => f.flag),
+          ...audit.orphan_in_flagsmith.map((f) => f.flag),
+          ...audit.active_in_code.map((f) => f.flag),
+        ])
+      )
+    : ['dynamic_pricing_v2'];
+
+  const groups = audit
+    ? [
+        {
+          key: 'killed',
+          title: 'Off, still in code',
+          desc: 'Disabled in Flagsmith but the code still checks it. The dead branch can go.',
+          tone: 'bad',
+          items: audit.killed_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
+        },
+        {
+          key: 'orphan',
+          title: 'Unused in code',
+          desc: 'In Flagsmith with no references in the code. Safe to archive.',
+          tone: 'warn',
+          items: audit.orphan_in_flagsmith.map((f) => ({
+            flag: f.flag,
+            refs: [] as string[],
+            note: `Updated ${f.updated}`,
+          })),
+        },
+        {
+          key: 'ghost',
+          title: 'Missing from Flagsmith',
+          desc: 'Referenced in code but not defined in Flagsmith, so it silently uses defaults.',
+          tone: 'bad',
+          items: audit.ghost_in_code.map((f) => ({ flag: f.flag, refs: f.refs, note: '' })),
+        },
+        {
+          key: 'active',
+          title: 'Active',
+          desc: 'Enabled and in use. Nothing to do.',
+          tone: 'ok',
+          items: audit.active_in_code.map((f) => ({
+            flag: f.flag,
+            refs: [] as string[],
+            note: plural(f.refs, 'reference'),
+          })),
+        },
+      ]
+    : [];
+
+  const skillPct = bench
+    ? Math.max(2, Math.round((bench.skillTokens / Math.max(1, bench.naiveTokens)) * 100))
+    : 0;
+
+  return (
+    <>
+      <div className="reaper-top">
+        <section className="card" aria-labelledby="tokens-title">
+          <div className="card-head">
+            <h2 className="card-title" id="tokens-title">
+              Token use
+            </h2>
+            <button type="button" className="btn sm" disabled={loading} onClick={onReload}>
+              <RefreshCw size={14} /> {loading ? 'Running…' : 'Run again'}
+            </button>
+          </div>
+          <div className="card-body">
+            {bench ? (
+              <>
+                <div className="big-number">{bench.reductionPct}% fewer</div>
+                <p className="muted">
+                  The compact audit gives the agent the same answer as the raw Flagsmith API, in a fraction of the
+                  context.
+                </p>
+                <div className="compare">
+                  <div>
+                    <div className="compare-head">
+                      <span>Raw Flagsmith API JSON</span>
+                      <span className="num subtle">
+                        ~{numberFmt.format(bench.naiveTokens)} tokens · {numberFmt.format(bench.naiveChars)} chars
+                      </span>
+                    </div>
+                    <div className="compare-track">
+                      <i style={{ width: '100%' }} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="compare-head">
+                      <span>Compact audit</span>
+                      <span className="num subtle">
+                        ~{numberFmt.format(bench.skillTokens)} tokens · {numberFmt.format(bench.skillChars)} chars
+                      </span>
+                    </div>
+                    <div className="compare-track">
+                      <i className="good" style={{ width: `${skillPct}%` }} />
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="empty">{loading ? 'Measuring against live Flagsmith…' : 'No benchmark yet.'}</div>
+            )}
+          </div>
+        </section>
+
+        <section className="card" aria-labelledby="gate-title">
+          <div className="card-head">
+            <h2 className="card-title" id="gate-title">
+              Archive check
+            </h2>
+            <span className="subtle">Dry run</span>
+          </div>
+          <div className="card-body">
+            <p className="muted" style={{ marginBottom: 12 }}>
+              A flag can only be archived once no code uses it. Pick one to check.
+            </p>
+            <div className="chips" role="group" aria-label="Flags">
+              {candidates.map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className="chip-btn"
+                  aria-pressed={gateFlag === f && !!gate}
+                  disabled={busyAction === `gate-${f}`}
+                  onClick={() => onCheck(f)}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+            {gate && (
+              <div className={`gate-result ${gate.blocked ? 'blocked' : gate.ok ? 'clear' : ''}`} role="status">
+                <div className="gate-title">
+                  {gate.blocked ? <TriangleAlert size={16} /> : <ShieldCheck size={16} />}
+                  {gate.blocked ? 'Blocked: still used in code' : `Ready to archive ${gate.flag ?? gateFlag}`}
+                </div>
+                <p className="gate-text">
+                  {gate.blocked
+                    ? 'Remove these references and merge the change first.'
+                    : 'After the cleanup PR is merged, this archives the flag (it is not deleted):'}
+                </p>
+                {!gate.blocked && gate.action && <code className="cmd">{gate.action}</code>}
+                {gate.blocked && gate.refs && gate.refs.length > 0 && (
+                  <div className="refs">
+                    {gate.refs.map((r) => (
+                      <span key={r} className="ref">
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {gate?.blocked && (
+              <div className="pr-plan">
+                <div className="pr-plan-head">
+                  <span className="muted">Next: remove the dead code and open a PR.</span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busyAction === 'pr-plan'}
+                    onClick={() => onPreviewPr(gate.flag ?? gateFlag)}
+                  >
+                    <GitPullRequest size={14} />
+                    {busyAction === 'pr-plan' ? 'Planning…' : 'Preview PR steps'}
+                  </button>
+                </div>
+                {prPlan &&
+                  (prPlan.ok && prPlan.plannedCommands ? (
+                    <>
+                      <ol className="steps">
+                        {prPlan.plannedCommands.map((c) => (
+                          <li key={c}>
+                            <code>{c}</code>
+                          </li>
+                        ))}
+                      </ol>
+                      <p className="setting-hint">
+                        Dry run only. The skill runs these after a person approves (
+                        <code>reap-and-pr.mjs --apply</code>).
+                      </p>
+                    </>
+                  ) : (
+                    <p className="gate-text">{prPlan.error || 'Could not build the plan.'}</p>
+                  ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section className="card" aria-labelledby="audit-title">
+        <div className="card-head">
+          <h2 className="card-title" id="audit-title">
+            Flags vs. code
+          </h2>
+          <span className="subtle">
+            {audit
+              ? [
+                  audit.project,
+                  audit.env,
+                  audit.transport === 'flagsmith-cli'
+                    ? 'via Flagsmith CLI'
+                    : audit.transport === 'flagsmith-api'
+                      ? 'via Flagsmith API'
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : ''}
+          </span>
+        </div>
+        {audit ? (
+          <div className="audit-grid" style={{ marginTop: 6 }}>
+            {groups.map((g) => (
+              <div key={g.key} className="audit-col">
+                <div className="audit-col-head">
+                  <h3 className="card-title">{g.title}</h3>
+                  <span className={`audit-count ${g.items.length > 0 && g.tone !== 'ok' ? '' : 'subtle'}`}>
+                    {g.items.length}
                   </span>
-                  {guiltyCorr && (
-                    <span className="interlock-chip">
-                      {guiltyCorr.comparable
-                        ? `ERROR DELTA: ON ${guiltyCorr.enabledErrorRate}% vs OFF ${guiltyCorr.disabledErrorRate}% (+${guiltyCorr.errorRateDelta}%)`
-                        : `ERROR RATE (ON): ${guiltyCorr.enabledErrorRate}% (NO OFF BASELINE)`}
-                    </span>
-                  )}
-                  <span className="interlock-chip">ACTION: PUBLISH FLAGSMITH v2 VERSION</span>
                 </div>
-                {pendingIncident.proposedRollback.evidence.length > 0 && (
-                  <ul className="interlock-evidence">
-                    {pendingIncident.proposedRollback.evidence.map((ev, idx) => (
-                      <li key={idx}>{ev}</li>
+                <p className="audit-desc">{g.desc}</p>
+                {g.items.length > 0 && (
+                  <ul className="audit-items">
+                    {g.items.map((item) => (
+                      <li key={item.flag}>
+                        <span className="flag-name">{item.flag}</span>
+                        {item.note && <div className="ref">{item.note}</div>}
+                        {item.refs.length > 0 && (
+                          <div className="refs">
+                            {item.refs.slice(0, 4).map((r) => (
+                              <span key={r} className="ref">
+                                {r}
+                              </span>
+                            ))}
+                            {item.refs.length > 4 && (
+                              <span className="ref">+{item.refs.length - 4} more</span>
+                            )}
+                          </div>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 )}
               </div>
-
-              <div className="interlock-controls">
-                <button
-                  className="btn-interlock"
-                  disabled={busyAction === 'approve'}
-                  onClick={() =>
-                    callApi(`/api/incidents/${pendingIncident.id}/approve`, undefined, 'approve')
-                  }
-                >
-                  <span>AUTHORIZE SURGICAL ROLLBACK</span>
-                  <span className="keycap">ENTER</span>
-                </button>
-                <button
-                  className="btn-hw"
-                  disabled={busyAction === 'reject'}
-                  onClick={() =>
-                    callApi(`/api/incidents/${pendingIncident.id}/reject`, undefined, 'reject')
-                  }
-                >
-                  DECLINE &amp; HOLD FLAG STATE
-                </button>
-              </div>
-            </div>
-            <div className="hazard-strip" />
-          </section>
-        )}
-
-        {mode === 'watchdog' ? (
-          /* ================= TRACK 02: WATCHDOG CONTROL ROOM ================= */
-          <div className="control-room">
-            {/* LEFT RAIL (332px) — Signal Generator + Physical Flag Control Rack + v2 Ledger */}
-            <aside className="column">
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">01 / Signal Generator</h3>
-                  <span className="panel-meta">
-                    {snapshot.trafficRunning ? 'ACTIVE 1.5 RPS' : 'IDLE'}
-                  </span>
-                </div>
-                <div className="panel-body">
-                  <div className="siggen-grid">
-                    <button
-                      className={`btn-hw ${!snapshot.trafficRunning ? 'primary' : ''}`}
-                      disabled={busyAction === 'traffic'}
-                      onClick={() => callApi('/api/traffic/stop', undefined, 'traffic')}
-                    >
-                      IDLE
-                    </button>
-                    <button
-                      className={`btn-hw ${snapshot.trafficRunning ? 'active-danger' : ''}`}
-                      disabled={busyAction === 'traffic'}
-                      onClick={() => callApi('/api/traffic/start', undefined, 'traffic')}
-                    >
-                      RUN TRAFFIC
-                    </button>
-                    <button
-                      className="btn-hw"
-                      disabled={busyAction === 'burst'}
-                      onClick={() => callApi('/api/traffic/burst', undefined, 'burst')}
-                    >
-                      BURST x6
-                    </button>
-                  </div>
-                  <div className="siggen-footer">
-                    <button
-                      className="btn-hw"
-                      style={{ flex: 1 }}
-                      disabled={busyAction === 'investigate'}
-                      onClick={() => callApi('/api/watchdog/investigate', undefined, 'investigate')}
-                    >
-                      TRIGGER AGENT
-                    </button>
-                    <button
-                      className="btn-hw"
-                      disabled={busyAction === 'clear'}
-                      onClick={() => callApi('/api/telemetry/clear', undefined, 'clear')}
-                    >
-                      RESET
-                    </button>
-                  </div>
-                  <div className="siggen-footer" style={{ marginTop: 8 }}>
-                    <span className="mono" style={{ fontSize: 11, color: 'var(--mute)' }}>
-                      AUTO-INTERLOCK (≥35%)
-                    </span>
-                    <button
-                      className="btn-hw"
-                      onClick={() =>
-                        callApi('/api/watchdog/auto', { enabled: !snapshot.autoWatchdogEnabled })
-                      }
-                    >
-                      {snapshot.autoWatchdogEnabled ? 'ARMED' : 'DISARMED'}
-                    </button>
-                  </div>
-                </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">02 / Flag Control Rack</h3>
-                  <span className="panel-meta">FLAGSMITH v2</span>
-                </div>
-                <div className="panel-body">
-                  <div className="flag-rack">
-                    {flags.map((flag) => {
-                      const corr = correlationByFlag.get(flag.name);
-                      const comparable = Boolean(corr?.comparable);
-                      const delta = corr?.errorRateDelta ?? null;
-                      const isHot = comparable && delta !== null && delta >= 20;
-                      return (
-                        <div key={flag.name} className={`flag-slot ${isHot ? 'fault' : ''}`}>
-                          <div className="flag-slot-top">
-                            <span className="flag-key">{flag.name}</span>
-                            <button
-                              className="rocker"
-                              role="switch"
-                              aria-checked={flag.enabled}
-                              aria-label={`Toggle ${flag.name}`}
-                              disabled={busyAction === `flag-${flag.name}`}
-                              onClick={() =>
-                                callApi(
-                                  `/api/flags/${encodeURIComponent(flag.name)}/toggle`,
-                                  { enabled: !flag.enabled },
-                                  `flag-${flag.name}`
-                                )
-                              }
-                            >
-                              <span className={`rocker-half ${!flag.enabled ? 'active-off' : ''}`}>
-                                OFF
-                              </span>
-                              <span
-                                className={`rocker-half ${flag.enabled ? 'active-on' : ''} ${
-                                  isHot ? 'hot' : ''
-                                }`}
-                              >
-                                ON
-                              </span>
-                            </button>
-                          </div>
-
-                          <div className="flag-meta-row tabular">
-                            <span>
-                              {!corr
-                                ? 'NO TRAFFIC YET'
-                                : comparable
-                                  ? `ON ${corr.enabledErrorRate}% · OFF ${corr.disabledErrorRate}%`
-                                  : corr.enabledRequests > 0
-                                    ? `ALWAYS ON (${corr.enabledErrorRate}% ERR)`
-                                    : `ALWAYS OFF (${corr.disabledErrorRate}% ERR)`}
-                            </span>
-                            <span
-                              style={{
-                                fontWeight: 600,
-                                color: isHot ? 'var(--signal-danger)' : 'var(--mute)',
-                              }}
-                            >
-                              {comparable && delta !== null
-                                ? `Δ ${delta > 0 ? `+${delta}%` : `${delta}%`}`
-                                : 'Δ N/A'}
-                            </span>
-                          </div>
-                          <div className="corr-track">
-                            <div
-                              className={`corr-fill ${isHot ? 'hot' : ''}`}
-                              style={{
-                                width: `${
-                                  comparable
-                                    ? Math.min(100, Math.max(0, corr?.enabledErrorRate ?? 0))
-                                    : 0
-                                }%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">03 / Flagsmith v2 Ledger</h3>
-                  <span className="panel-meta">{auditLogs.length} REVS</span>
-                </div>
-                <div className="panel-body" style={{ paddingTop: 6, paddingBottom: 6 }}>
-                  {auditLogs.length === 0 ? (
-                    <div className="empty-note">No version entries recorded.</div>
-                  ) : (
-                    auditLogs.slice(0, 6).map((row) => (
-                      <div key={row.id} className="ledger-row">
-                        <div
-                          className="mono"
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            fontSize: 10.5,
-                            color: 'var(--mute)',
-                          }}
-                        >
-                          <span>{row.author}</span>
-                          <span>{formatTime(row.createdAt)}</span>
-                        </div>
-                        <div style={{ marginTop: 2, color: 'var(--body)' }}>{row.log}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-            </aside>
-
-            {/* MAIN STAGE — Oscilloscope Telemetry + 10-LED Verification + Dark MCP Flight Recorder */}
-            <section className="column">
-              <div className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">04 / Checkout Service Oscilloscope</h3>
-                  <span className="panel-meta">POST /api/checkout · 2s BUCKETS</span>
-                </div>
-
-                <div className="scope-readouts tabular">
-                  <div className="scope-cell">
-                    <div className="scope-k">HTTP 500 Error Rate</div>
-                    <div
-                      className={`scope-v ${telemetry.errorRate >= 20 ? 'danger' : 'healthy'}`}
-                    >
-                      {telemetry.errorRate.toFixed(1)}%
-                    </div>
-                  </div>
-                  <div className="scope-cell">
-                    <div className="scope-k">Avg Latency</div>
-                    <div className="scope-v">{telemetry.avgLatencyMs}ms</div>
-                  </div>
-                  <div className="scope-cell">
-                    <div className="scope-k">Faults / Window</div>
-                    <div className="scope-v">
-                      {telemetry.errorCount}/{telemetry.totalRequests}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 10-Segment Hardware LED Post-Rollback Verification Strip */}
-                {activeVerifyIncident?.verification && (
-                  <div
-                    className={`verify-strip ${
-                      activeVerifyIncident.status === 'VERIFIED_HEALTHY' ? 'healthy' : ''
-                    }`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                      <div className="led-row" aria-label="10-request verification LED bar">
-                        {Array.from({ length: activeVerifyIncident.verification.targetRequests }).map(
-                          (_, idx) => {
-                            const filled = idx < activeVerifyIncident.verification!.checkedRequests;
-                            const cls = !filled
-                              ? 'led-seg'
-                              : activeVerifyIncident.status === 'VERIFIED_HEALTHY'
-                                ? 'led-seg lit-ok'
-                                : 'led-seg lit-verify';
-                            return <span key={idx} className={cls} />;
-                          }
-                        )}
-                      </div>
-                      <span className="mono tabular" style={{ fontSize: 12, fontWeight: 600 }}>
-                        {activeVerifyIncident.status === 'VERIFIED_HEALTHY'
-                          ? `VERIFIED_HEALTHY · ${activeVerifyIncident.verification.preErrorRate}% → ${activeVerifyIncident.verification.postErrorRate}% · ${activeVerifyIncident.verification.ordersProtected} ORDERS (~$${activeVerifyIncident.verification.estimatedRevenueProtected}) PROTECTED`
-                          : `VERIFYING ROLLBACK · ${activeVerifyIncident.verification.checkedRequests}/${activeVerifyIncident.verification.targetRequests} HEALTHY REQS`}
-                      </span>
-                    </div>
-                    <button
-                      className="btn-hw"
-                      onClick={() => copyPostMortem(activeVerifyIncident)}
-                    >
-                      <IconCopy />
-                      {copiedId === activeVerifyIncident.id
-                        ? 'COPIED POST-MORTEM'
-                        : 'EXPORT POST-MORTEM (.MD)'}
-                    </button>
-                  </div>
-                )}
-
-                <div className="panel-body">
-                  <div className="scope-well">
-                    <div className="threshold-line">
-                      <span className="threshold-tag">35% INTERLOCK THRESHOLD</span>
-                    </div>
-                    <div className="scope-bars">
-                      {telemetry.buckets.map((b, i) => {
-                        const cls =
-                          b.total === 0
-                            ? 'scope-bar idle'
-                            : b.errorRate >= 35
-                              ? 'scope-bar hot'
-                              : b.errors > 0
-                                ? 'scope-bar warn'
-                                : 'scope-bar ok';
-                        return (
-                          <div
-                            key={i}
-                            className="scope-bar-col"
-                            title={`${b.second} · ${b.errors}/${b.total} errors (${b.errorRate}%)`}
-                          >
-                            <div
-                              className={cls}
-                              style={{
-                                height: b.total === 0 ? '4%' : `${Math.max(12, b.errorRate)}%`,
-                              }}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="scope-axis tabular">
-                    <span>T-40s</span>
-                    <span>THRESHOLD: 35% HTTP 500 · WINDOW: {telemetry.windowSize} REQS</span>
-                    <span>T-0s (LIVE)</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Inverted Dark MCP & Gemini Flight Recorder Terminal */}
-              <section className="terminal-island">
-                <div className="terminal-head">
-                  <div className="terminal-title">
-                    <span>05 / MCP &amp; GEMINI FLIGHT RECORDER</span>
-                    <span className="panel-meta" style={{ color: 'var(--terminal-mute)' }}>
-                      {snapshot.mcp?.connected
-                        ? `mcp.flagsmith.com v${snapshot.mcp.serverVersion}`
-                        : 'REST FALLBACK'}
-                    </span>
-                  </div>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--terminal-mute)' }}>
-                    {incidents.length} INCIDENT{incidents.length === 1 ? '' : 'S'}
-                  </span>
-                </div>
-
-                <div className="terminal-body">
-                  {incidents.length === 0 ? (
-                    <div className="empty-note" style={{ color: 'var(--terminal-mute)' }}>
-                      Flight recorder armed. Start traffic and flip{' '}
-                      <strong>dynamic_pricing_v2</strong> ON to capture live MCP + Gemini trace.
-                    </div>
-                  ) : (
-                    incidents.map((inc) => (
-                      <div key={inc.id} className="inc-block">
-                        <div className="inc-top">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <strong style={{ color: 'var(--terminal-ink)' }}>{inc.id}</strong>
-                            <span className={statusChipClass(inc.status)}>{inc.status}</span>
-                            <span style={{ color: 'var(--terminal-mute)', fontSize: 11 }}>
-                              {inc.engine} · {formatTime(inc.createdAt)}
-                            </span>
-                          </div>
-                          <button className="btn-hw" onClick={() => copyPostMortem(inc)}>
-                            <IconCopy />
-                            {copiedId === inc.id ? 'COPIED' : 'POST-MORTEM .MD'}
-                          </button>
-                        </div>
-
-                        <div style={{ color: 'var(--terminal-mute)', fontSize: 11.5 }}>
-                          TRIGGER: {inc.triggerReason}
-                        </div>
-
-                        {inc.diagnosis && (
-                          <div className="inc-diagnosis">{cleanDiagnosis(inc.diagnosis)}</div>
-                        )}
-
-                        <div className="trace-list">
-                          {inc.timeline.map((step, idx) => {
-                            const tag = traceTagLabel(step.title);
-                            return (
-                              <div key={idx} className="trace-row">
-                                <span className="trace-time">{formatTime(step.timestamp)}</span>
-                                <span className={tag.cls} title={step.title}>
-                                  {tag.label}
-                                </span>
-                                <span className="trace-detail">{step.detail}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {inc.proposedRollback && (
-                          <details className="evidence-fold">
-                            <summary>Inspect staged rollback JSON payload</summary>
-                            <pre>{JSON.stringify(inc.proposedRollback, null, 2)}</pre>
-                          </details>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              {/* Live Checkout Request Stream */}
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">06 / Live Request Stream</h3>
-                  <span className="panel-meta">LATEST {telemetry.recentEvents.length}</span>
-                </div>
-                <div className="panel-body">
-                  {telemetry.recentEvents.length === 0 ? (
-                    <div className="empty-note">
-                      Use the Signal Generator on the left to stream real Flagsmith-gated checkout
-                      requests.
-                    </div>
-                  ) : (
-                    <div className="stream-list">
-                      {telemetry.recentEvents.map((ev) => (
-                        <div key={ev.id} className={`stream-row ${ev.status >= 500 ? 'err' : ''}`}>
-                          <span style={{ color: 'var(--mute)' }}>{formatTime(ev.timestamp)}</span>
-                          <span className={`chip ${ev.status >= 500 ? 'danger' : 'healthy'}`}>
-                            {ev.status}
-                          </span>
-                          <span style={{ color: 'var(--mute)' }}>{ev.latencyMs}ms</span>
-                          <span className="truncate" title={ev.error || 'Checkout OK'}>
-                            {ev.error ? ev.error : `${ev.userId} · Checkout OK`}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            </section>
+            ))}
           </div>
         ) : (
-          /* ================= TRACK 04: FLAGREAPER AGENT SKILL VIEW ================= */
-          <div className="reaper-grid">
-            <div className="column">
-              {/* Token Efficiency Gauge */}
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">01 / Measured Token Efficiency Gauge</h3>
-                  <button
-                    className="btn-hw"
-                    disabled={reaperLoading}
-                    onClick={() => void loadReaperData()}
-                  >
-                    {reaperLoading ? 'RUNNING...' : 'RE-RUN BENCHMARK'}
-                  </button>
-                </div>
-                <div className="panel-body">
-                  {reaperBench ? (
-                    <>
-                      <div className="gauge-hero">
-                        <div>
-                          <div className="scope-k">Measured Context Savings (Live Flagsmith)</div>
-                          <div className="gauge-pct tabular">-{reaperBench.reductionPct}% TOKENS</div>
-                        </div>
-                        <span className="chip healthy">skills/flagsmith-reaper/SKILL.md</span>
-                      </div>
-                      <div className="bar-compare">
-                        <div>
-                          <div className="bar-row-head tabular">
-                            <span>RAW FLAGSMITH API/CLI JSON DUMP</span>
-                            <span>
-                              {reaperBench.naiveChars.toLocaleString()} chars (~
-                              {reaperBench.naiveTokens.toLocaleString()} tokens)
-                            </span>
-                          </div>
-                          <div className="bar-track">
-                            <div className="bar-fill-naive" style={{ width: '100%' }} />
-                          </div>
-                        </div>
-                        <div>
-                          <div className="bar-row-head tabular">
-                            <span style={{ color: 'var(--signal-healthy)', fontWeight: 600 }}>
-                              FLAGREAPER COMPACT PROJECTION (--compact)
-                            </span>
-                            <span style={{ color: 'var(--signal-healthy)', fontWeight: 600 }}>
-                              {reaperBench.skillChars.toLocaleString()} chars (~
-                              {reaperBench.skillTokens.toLocaleString()} tokens)
-                            </span>
-                          </div>
-                          <div className="bar-track">
-                            <div
-                              className="bar-fill-skill"
-                              style={{
-                                width: `${Math.max(
-                                  4,
-                                  Math.round((reaperBench.skillTokens / Math.max(1, reaperBench.naiveTokens)) * 100)
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="empty-note mono">Running live token-efficiency benchmark...</div>
-                  )}
-                </div>
-              </section>
-
-              {/* 4-Way Classification Matrix */}
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">02 / 4-Way Flag Lifecycle Classification</h3>
-                  <span className="panel-meta">
-                    {reaperAudit ? `${reaperAudit.project} · ${reaperAudit.env}` : 'SCANNING'}
-                  </span>
-                </div>
-                <div className="panel-body">
-                  {reaperAudit ? (
-                    <div className="class-grid">
-                      <div className="class-box">
-                        <div className="class-head">
-                          <span className="chip danger">KILLED_IN_CODE</span>
-                          <span className="mono">{reaperAudit.killed_in_code.length}</span>
-                        </div>
-                        {reaperAudit.killed_in_code.length === 0 ? (
-                          <div className="panel-meta">None detected.</div>
-                        ) : (
-                          reaperAudit.killed_in_code.map((item) => (
-                            <div key={item.flag} style={{ marginBottom: 8 }}>
-                              <div className="flag-key" style={{ marginBottom: 4 }}>
-                                {item.flag}
-                              </div>
-                              <div>
-                                {item.refs.slice(0, 5).map((r) => (
-                                  <span key={r} className="ref-pill">
-                                    {r}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-
-                      <div className="class-box">
-                        <div className="class-head">
-                          <span className="chip warn">ORPHAN_IN_FLAGSMITH</span>
-                          <span className="mono">{reaperAudit.orphan_in_flagsmith.length}</span>
-                        </div>
-                        {reaperAudit.orphan_in_flagsmith.length === 0 ? (
-                          <div className="panel-meta">None detected.</div>
-                        ) : (
-                          reaperAudit.orphan_in_flagsmith.map((item) => (
-                            <div key={item.flag} style={{ marginBottom: 8 }}>
-                              <div className="flag-key">{item.flag}</div>
-                              <div className="panel-meta">
-                                0 code refs · updated {item.updated}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-
-                      <div className="class-box">
-                        <div className="class-head">
-                          <span className="chip danger">GHOST_IN_CODE</span>
-                          <span className="mono">{reaperAudit.ghost_in_code.length}</span>
-                        </div>
-                        {reaperAudit.ghost_in_code.length === 0 ? (
-                          <div className="panel-meta">0 missing flags in codebase.</div>
-                        ) : (
-                          reaperAudit.ghost_in_code.map((item) => (
-                            <div key={item.flag}>
-                              <div className="flag-key">{item.flag}</div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-
-                      <div className="class-box">
-                        <div className="class-head">
-                          <span className="chip healthy">ACTIVE_IN_CODE</span>
-                          <span className="mono">{reaperAudit.active_in_code.length}</span>
-                        </div>
-                        {reaperAudit.active_in_code.map((item) => (
-                          <div
-                            key={item.flag}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              marginBottom: 4,
-                            }}
-                          >
-                            <span className="flag-key">{item.flag}</span>
-                            <span className="panel-meta">{item.refs} refs</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="empty-note mono">Scanning Flagsmith + repository...</div>
-                  )}
-                </div>
-              </section>
-            </div>
-
-            {/* Right Column — Physical Safety Lockout Tag + Terminal Output */}
-            <div className="column">
-              <section className="panel">
-                <div className="panel-head">
-                  <h3 className="panel-label">03 / Production Archive Lockout Gate</h3>
-                  <span className="panel-meta">DRY-RUN DEFAULT</span>
-                </div>
-                <div className="panel-body">
-                  <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-                    <button
-                      className="btn-hw"
-                      disabled={busyAction === 'gate-dynamic_pricing_v2'}
-                      onClick={() => void testGateForFlag('dynamic_pricing_v2')}
-                    >
-                      TEST GATE: dynamic_pricing_v2
-                    </button>
-                    <button
-                      className="btn-hw"
-                      disabled={busyAction === 'gate-show_demo_button'}
-                      onClick={() => void testGateForFlag('show_demo_button')}
-                    >
-                      TEST GATE: show_demo_button
-                    </button>
-                  </div>
-
-                  {reaperGate && (
-                    <div
-                      className="lockout-tag"
-                      style={{
-                        borderColor: reaperGate.blocked
-                          ? 'var(--signal-danger)'
-                          : 'var(--signal-healthy)',
-                      }}
-                    >
-                      {reaperGate.blocked && <div className="hazard-strip" />}
-                      <div className="lockout-body">
-                        <div
-                          className="mono"
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            letterSpacing: '0.06em',
-                            color: reaperGate.blocked
-                              ? 'var(--signal-danger)'
-                              : 'var(--signal-healthy)',
-                            marginBottom: 6,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                          }}
-                        >
-                          <IconLock />
-                          {reaperGate.blocked
-                            ? 'LOCKOUT ENGAGED · ARCHIVE BLOCKED'
-                            : `DRY-RUN CLEARED · ${reaperGate.flag}`}
-                        </div>
-                        <div style={{ fontSize: 12.5, color: 'var(--body)' }}>
-                          {reaperGate.reason || reaperGate.nextStep}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </section>
-
-              <section className="terminal-island">
-                <div className="terminal-head">
-                  <span className="terminal-title">04 / FlagReaper CLI Output</span>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--terminal-mute)' }}>
-                    --apply --confirm-merged-pr REQUIRED
-                  </span>
-                </div>
-                <div className="terminal-body">
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 11.5 }}>
-                    {reaperAudit
-                      ? `$ node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact\n${JSON.stringify(
-                          reaperAudit
-                        )}\n\n$ node skills/flagsmith-reaper/scripts/benchmark-tokens.mjs\n${
-                          reaperBench?.rawOutput || ''
-                        }`
-                      : 'Awaiting live FlagReaper script run...'}
-                  </pre>
-                </div>
-              </section>
-            </div>
-          </div>
+          <div className="empty">{loading ? 'Scanning Flagsmith and the repository…' : 'No audit yet.'}</div>
         )}
-      </main>
+      </section>
+
+      {audit && (
+        <section className="card">
+          <div className="card-body">
+            <details className="raw" style={{ marginTop: 0 }}>
+              <summary>Script output</summary>
+              <pre>
+                {`$ node skills/flagsmith-reaper/scripts/audit-flags.mjs --compact\n${JSON.stringify(audit)}${
+                  bench?.rawOutput
+                    ? `\n\n$ node skills/flagsmith-reaper/scripts/benchmark-tokens.mjs\n${bench.rawOutput}`
+                    : ''
+                }`}
+              </pre>
+            </details>
+          </div>
+        </section>
+      )}
     </>
   );
 }

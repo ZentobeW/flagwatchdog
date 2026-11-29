@@ -265,6 +265,28 @@ app.post('/api/reaper/check-gate', async (req, res) => {
   }
 });
 
+// Read-only: preview the cleanup branch/test/PR plan. Never passes --apply.
+app.post('/api/reaper/pr-plan', async (req, res) => {
+  const flag = String(req.body?.flag || '').trim();
+  if (!flag || !/^[a-zA-Z0-9_-]+$/.test(flag)) {
+    res.status(400).json({ ok: false, error: 'Invalid flag name' });
+    return;
+  }
+  const scriptPath = path.join(REPO_ROOT, 'skills/flagsmith-reaper/scripts/reap-and-pr.mjs');
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--flag', flag], {
+      cwd: REPO_ROOT,
+      timeout: 15000,
+    });
+    res.json(JSON.parse(stdout.trim()));
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not build the PR plan',
+    });
+  }
+});
+
 app.post('/api/traffic/burst', async (_req, res) => {
   for (let i = 0; i < 6; i++) {
     await executeCheckout({
